@@ -610,6 +610,10 @@ const server = http.createServer(async (req, res) => {
       // APK 更新频繁，避免浏览器/CDN 缓存旧包
       headers['Cache-Control'] = 'no-cache, must-revalidate';
     }
+    // 页面脚本改动频繁：禁止启发式缓存，否则用户刷新后仍在跑旧版界面逻辑
+    if (ext === '.html') {
+      headers['Cache-Control'] = 'no-cache, must-revalidate';
+    }
     res.writeHead(200, headers);
     res.end(data);
   });
