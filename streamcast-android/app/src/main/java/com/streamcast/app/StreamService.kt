@@ -97,6 +97,13 @@ class StreamService : Service() {
         @Volatile
         var onStats: ((StreamStats) -> Unit)? = null
 
+        /** 当前直播的分享码（服务端签发） */
+        @Volatile
+        var shareCode: String = ""
+
+        @Volatile
+        var onShareCode: ((String) -> Unit)? = null
+
         @Volatile
         var running: Boolean = false
             private set
@@ -233,6 +240,9 @@ class StreamService : Service() {
     // ------------------------------------------------------------ 前台通知
     private fun startForegroundCompat(intent: Intent?) {
         roomCode = intent?.getStringExtra(EXTRA_ROOM) ?: ""
+        // 新一轮直播重新等码，避免沿用上一场的分享码
+        StreamService.shareCode = ""
+        AppConfig.lastShareCode = ""
         val channel = NotificationChannel(
             CHANNEL_ID,
             "屏幕直播",
@@ -998,8 +1008,18 @@ class StreamService : Service() {
                     postState("正在连接中继服务…")
                 }
 
+                override fun onShareCode(code: String) {
+                    StreamService.shareCode = code
+                    AppConfig.lastShareCode = code
+                    StreamService.onShareCode?.invoke(code)
+                }
+
                 override fun onConnected(room: String) {
-                    postState("已进入房间 $room，等待观众接入")
+                    val code = StreamService.shareCode
+                    postState(
+                        if (code.isBlank()) "已进入房间 $room，等待观众接入"
+                        else "已进入房间 $room · 分享码 $code"
+                    )
                     relay?.sendMeta(captureWidth, captureHeight, currentFps, jpegQuality, codecName())
                 }
 

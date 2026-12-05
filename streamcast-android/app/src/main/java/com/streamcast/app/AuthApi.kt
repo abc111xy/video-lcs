@@ -24,7 +24,7 @@ object AuthApi {
 
     private fun post(url: String, payload: JSONObject, token: String? = null): Resp {
         return try {
-            val builder = Request.Builder().url(url).post(payload.toString().toRequestBody(JSON))
+            val builder = Request.Builder().url(AppConfig.withSiteCode(url)).post(payload.toString().toRequestBody(JSON))
             // 部署网关会覆盖 Authorization 头，统一使用自定义头
             if (token != null) builder.header("X-Auth-Token", token)
             client.newCall(builder.build()).execute().use { res ->
@@ -43,7 +43,7 @@ object AuthApi {
 
     private fun get(url: String, token: String? = null): Resp {
         return try {
-            val builder = Request.Builder().url(url).get()
+            val builder = Request.Builder().url(AppConfig.withSiteCode(url)).get()
             if (token != null) builder.header("X-Auth-Token", token)
             client.newCall(builder.build()).execute().use { res ->
                 val text = res.body?.string().orEmpty()
@@ -84,7 +84,7 @@ object AuthApi {
 
     private fun patch(url: String, payload: JSONObject, token: String): Resp {
         return try {
-            val builder = Request.Builder().url(url).patch(payload.toString().toRequestBody(JSON))
+            val builder = Request.Builder().url(AppConfig.withSiteCode(url)).patch(payload.toString().toRequestBody(JSON))
             builder.header("X-Auth-Token", token)
             client.newCall(builder.build()).execute().use { res ->
                 val text = res.body?.string().orEmpty()

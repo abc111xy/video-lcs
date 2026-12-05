@@ -31,6 +31,9 @@ class ReceiverActivity : AppCompatActivity(), RelayClient.Listener {
 
     private lateinit var binding: ActivityReceiverBinding
     private var relay: RelayClient? = null
+    /** 服务端解析后的真实房间号与分享码（输入框里可能是码） */
+    private var connectedRoom = ""
+    private var shareCode = ""
 
     /** JPEG 解码线程（H.264 走硬件解码，不占用此线程） */
     private val decodeExecutor = Executors.newSingleThreadExecutor()
@@ -229,21 +232,31 @@ class ReceiverActivity : AppCompatActivity(), RelayClient.Listener {
     // ------------------------------------------------------------ 连接
     private fun connect() {
         val server = binding.etServer.text.toString().trim()
-        val room = binding.etRoom.text.toString().trim()
+        val input = binding.etRoom.text.toString().trim()
         if (!AppConfig.isValidServer(server)) {
             setStatus("中继地址需以 ws:// 或 wss:// 开头", R.color.err)
             return
         }
-        if (room.isEmpty()) {
-            setStatus("请填写房间号", R.color.err)
+        if (input.isEmpty()) {
+            setStatus("请填写分享码或房间号", R.color.err)
             return
         }
+        // 含字母的 6 位按分享码处理，纯数字仍按房间号（兼容旧用法）
+        val byCode = AppConfig.looksLikeShareCode(input)
+        val room = if (byCode) "" else input
+        val code = if (byCode) AppConfig.formatShareCode(input) else ""
         getSharedPreferences(AppConfig.PREFS, MODE_PRIVATE).edit()
             .putString(AppConfig.KEY_SERVER, server)
-            .putString(AppConfig.KEY_ROOM, room)
             .apply()
+        if (!byCode) {
+            getSharedPreferences(AppConfig.PREFS, MODE_PRIVATE).edit()
+                .putString(AppConfig.KEY_ROOM, input)
+                .apply()
+        }
 
         disconnect(null)
+        connectedRoom = ""
+        shareCode = ""
 
         frameCount = 0
         windowFrames = 0
@@ -260,7 +273,7 @@ class ReceiverActivity : AppCompatActivity(), RelayClient.Listener {
         binding.ivFrame.setImageDrawable(null)
         applyRenderMode()
 
-        val client = RelayClient(server, room, "receiver", this)
+        val client = RelayClient(server, room, "receiver", this, code = code)
         relay = client
         client.connect()
         uiHandler.postDelayed(statsTask, 1000)
@@ -288,9 +301,15 @@ class ReceiverActivity : AppCompatActivity(), RelayClient.Listener {
         runOnUiThread { setStatus("连接中…", R.color.warn) }
     }
 
+    override fun onShareCode(code: String) {
+        shareCode = code
+    }
+
     override fun onConnected(room: String) {
+        connectedRoom = room
         relay?.requestKeyframe()
-        runOnUiThread { setStatus("已加入房间 $room，等待画面…", R.color.warn) }
+        val tail = if (shareCode.isBlank()) "" else " · $shareCode"
+        runOnUiThread { setStatus("已加入房间 $room$tail，等待画面…", R.color.warn) }
     }
 
     override fun onControl(type: String, json: JSONObject) {
@@ -299,7 +318,7 @@ class ReceiverActivity : AppCompatActivity(), RelayClient.Listener {
                 val w = json.optInt("width", 0)
                 val h = json.optInt("height", 0)
                 if (w > 0 && h > 0 && videoWidth == 0) resolution = "$w×$h"
-                runOnUiThread { setStatus("直播中 · 房间 ${binding.etRoom.text}", R.color.ok) }
+                runOnUiThread { setStatus("直播中 · 房间 ${connectedRoom.ifBlank { binding.etRoom.text.toString() }}", R.color.ok) }
             }
             "peer-joined" -> if (json.optString("role") == "sender") {
                 runOnUiThread { setStatus("发送端已接入，等待画面…", R.color.warn) }

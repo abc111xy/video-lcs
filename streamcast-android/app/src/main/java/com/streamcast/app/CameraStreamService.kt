@@ -55,6 +55,14 @@ class CameraStreamService : Service() {
         @Volatile
         var onStats: ((StreamStats) -> Unit)? = null
 
+        /** 当前直播的分享码（服务端签发，房间内不变） */
+        @Volatile
+        var shareCode: String = ""
+
+        /** 分享码到达时通知界面（首页 / 直播间） */
+        @Volatile
+        var onShareCode: ((String) -> Unit)? = null
+
         @Volatile
         var running: Boolean = false
             private set
@@ -130,6 +138,9 @@ class CameraStreamService : Service() {
 
     private fun startForegroundCompat(intent: Intent?) {
         roomCode = intent?.getStringExtra(EXTRA_ROOM) ?: ""
+        // 新一轮直播重新等码，避免沿用上一场的分享码
+        CameraStreamService.shareCode = ""
+        AppConfig.lastShareCode = ""
         val channel = NotificationChannel(
             CHANNEL_ID,
             "摄像头直播",
@@ -306,8 +317,18 @@ class CameraStreamService : Service() {
             object : RelayClient.Listener {
                 override fun onConnecting() = Unit
 
+                override fun onShareCode(code: String) {
+                    CameraStreamService.shareCode = code
+                    AppConfig.lastShareCode = code
+                    CameraStreamService.onShareCode?.invoke(code)
+                }
+
                 override fun onConnected(room: String) {
-                    postState("已进入房间 $room，等待观众接入")
+                    val code = CameraStreamService.shareCode
+                    postState(
+                        if (code.isBlank()) "已进入房间 $room，等待观众接入"
+                        else "已进入房间 $room · 分享码 $code"
+                    )
                     relay?.sendMeta(width, height, fps, quality, "h264")
                     encoder?.requestKeyframe()
                 }

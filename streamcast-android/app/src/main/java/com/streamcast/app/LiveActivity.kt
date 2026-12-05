@@ -47,6 +47,8 @@ class LiveActivity : AppCompatActivity() {
     private var preset = 720
     private var live = false
     private var startedAt = 0L
+    /** 服务端签发的 6 位分享码，到达前为空 */
+    private var shareCode = ""
 
     /** 预览专用（未开播）；开播后由服务内部自己开相机，这里必须释放 */
     private var previewer: CameraCapture? = null
@@ -78,7 +80,12 @@ class LiveActivity : AppCompatActivity() {
             if (it in AppConfig.CAMERA_PRESETS) it else 720
         }
 
-        binding.tvRoomLabel.text = "房间 $room"
+        shareCode = if (StreamService.running) StreamService.shareCode
+        else if (CameraStreamService.running) CameraStreamService.shareCode else ""
+        renderShare()
+        // 分享码是开播后异步下发的：直播中任何一个服务拿到码，都同步到顶部与复制按钮
+        StreamService.onShareCode = { c -> uiHandler.post { renderShare(c) } }
+        CameraStreamService.onShareCode = { c -> uiHandler.post { renderShare(c) } }
         binding.btnBack.setOnClickListener { finish() }
         binding.btnRotate.setOnClickListener { swapCamera() }
         binding.btnAction.setOnClickListener { onAction() }
@@ -124,6 +131,8 @@ class LiveActivity : AppCompatActivity() {
         StreamService.onState = null
         CameraStreamService.onState = null
         CameraStreamService.onStats = null
+        StreamService.onShareCode = null
+        CameraStreamService.onShareCode = null
         stopPreview()
         super.onDestroy()
     }
@@ -275,6 +284,7 @@ class LiveActivity : AppCompatActivity() {
     private fun enterLiveUi() {
         live = true
         startedAt = SystemClock.elapsedRealtime()
+        renderShare()
         binding.btnAction.text = "结束直播"
         binding.btnAction.setBackgroundResource(R.drawable.btn_danger)
         binding.preRow.visibility = View.GONE
@@ -350,11 +360,18 @@ class LiveActivity : AppCompatActivity() {
         }
     }
 
+    /** 顶部显示「房间 + 平台分享码」；分享按钮复制一段纯文本邀请 */
+    private fun renderShare(code: String? = null) {
+        if (!code.isNullOrBlank()) shareCode = AppConfig.formatShareCode(code)
+        binding.tvRoomLabel.text = "房间 $room · ${AppConfig.SITE_CODE}"
+        binding.btnShare.text = "复制邀请"
+    }
+
     private fun copyLink() {
-        val url = AppConfig.webUrl(server, room)
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("观看链接", url))
-        toast("观看链接已复制：$url")
+        val text = "我在直播｜网站 ${AppConfig.SITE_HOST} 分享码 ${AppConfig.SITE_CODE} 房间号 $room"
+        cm.setPrimaryClip(ClipData.newPlainText("邀请", text))
+        toast("邀请已复制")
     }
 
     private fun hideSystemBars() {

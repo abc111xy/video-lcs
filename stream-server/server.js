@@ -4,11 +4,12 @@
  * 协议（WebSocket /ws）：
  *   客户端 -> 服务端
  *     {"type":"join","room":"1234","role":"sender"|"receiver","name":"..."}
+ *     {"type":"join","code":"ABC-123","role":"receiver"}   ← 只给分享码（链接被平台拦截时）
  *     {"type":"meta","width":1080,"height":2400,"fps":10,"quality":60}
  *     {"type":"request-keyframe"}
  *     <binary>  ← 一帧视频数据（JPEG）
  *   服务端 -> 客户端
- *     {"type":"joined","room":"1234","role":"sender","receivers":0}
+ *     {"type":"joined","room":"1234","role":"sender","receivers":0,"code":"ABC-123"}
  *     {"type":"peer-joined"|"peer-left","role":"sender"|"receiver"}
  *     {"type":"meta",...}         ← 给后加入的接收端补发流信息
  *     {"type":"stats","receivers":2}
@@ -23,6 +24,7 @@ const path = require('path');
 const { WebSocketServer, WebSocket } = require('ws');
 const auth = require('./lib/auth');
 const download = require('./lib/download');
+const share = require('./lib/share');
 const mailer = require('./lib/mailer');
 const { initSchema, query } = require('./lib/db');
 
@@ -516,6 +518,31 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // ---------------------------------------------------------------- 分享码
+  // 平台会拦截站外链接时，观众改为输入 6 位分享码；这里只做解析，不返回主播账号信息。
+  if (p === '/api/share' && req.method === 'GET') {
+    if (!share.allowLookup(clientIp(req))) {
+      return json(res, 429, { error: '查询过于频繁，请稍后再试', code: 'RATE_LIMIT' });
+    }
+    const rec = share.resolve(url.searchParams.get('code') || '');
+    if (!rec) {
+      return json(res, 404, { error: '分享码不存在或已过期', code: 'CODE_INVALID' });
+    }
+    const live = !!rec.live;
+    const room = live ? rooms.get(rec.room) : null;
+    return json(res, 200, {
+      ok: true,
+      code: rec.display,
+      room: rec.room,
+      live,
+      title: rec.title || '',
+      owner: rec.owner || '',
+      receivers: room ? room.receivers.size : 0,
+      startedAt: room ? room.startedAt : null,
+      expiresAt: rec.expiresAt,
+    });
+  }
+
   // ---------------------------------------------------------------- 下载票据
   if (p === '/api/download/ticket' && req.method === 'POST') {
     const ip = clientIp(req);
@@ -662,9 +689,37 @@ wss.on('connection', (ws, req) => {
     switch (msg.type) {
       case 'join': {
         try {
-          const roomId = String(msg.room || '').trim();
           const role = msg.role === 'sender' ? 'sender' : 'receiver';
-          if (!roomId) { send(ws, { type: 'error', message: '缺少房间号' }); return; }
+          let roomId = String(msg.room || '').trim();
+          let viaCode = null;
+
+          // 观众可以只给分享码：服务端解析成房间号后再入房，
+          // 这样平台拦截链接时，口头/短信传 6 位码也能看。
+          if (role === 'receiver' && msg.code && !roomId) {
+            viaCode = share.resolve(msg.code);
+            if (!viaCode) {
+              send(ws, {
+                type: 'error',
+                code: 'CODE_INVALID',
+                message: '分享码不存在或已过期，请向主播要一个新的',
+              });
+              return;
+            }
+            if (!viaCode.live) {
+              send(ws, {
+                type: 'error',
+                code: 'CODE_OFFLINE',
+                message: '直播已结束，分享码暂时不可用',
+              });
+              return;
+            }
+            roomId = viaCode.room;
+          }
+
+          if (!roomId) {
+            send(ws, { type: 'error', message: '缺少房间号或分享码' });
+            return;
+          }
           if (ws.roomId) leaveRoom(ws);
 
           // 每次连接分配一个短 ID：控制申请/授予都以它为准，
@@ -696,6 +751,8 @@ wss.on('connection', (ws, req) => {
             room.ownerId = user.id;
             room.ownerEmail = user.email;
             room.ownerName = ws.name;
+            // 分享码：同一房间反复开播沿用，平台拦链接时用它代替观看地址
+            room.share = share.issue(roomId, { title: room.title, owner: ws.name });
             // 换主播即意味着上一轮控制授权全部失效
             if (room.controller) endControl(room, '主播更换');
             clearPending(room, false);
@@ -716,6 +773,7 @@ wss.on('connection', (ws, req) => {
             type: 'joined',
             room: roomId,
             role,
+            code: room.share ? room.share.display : (viaCode ? viaCode.display : ''),
             receivers: room.receivers.size,
             cid: ws.cid,
             // 后加入的接收端立刻知道「有没有人正在控制」
@@ -891,6 +949,8 @@ function leaveRoom(ws) {
     if (room.pending) clearPending(room, false);
     room.sender = null;
     room.meta = null;
+    // 码不立即删除：保留 30 分钟，让后来输入的人看到「直播已结束」而不是「码不存在」
+    share.release(roomId);
     broadcast(room, { type: 'peer-left', role: 'sender' });
     console.log(`[left] room=${roomId} 发送端离线`);
   } else if (role === 'receiver') {

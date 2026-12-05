@@ -7,8 +7,17 @@ import android.net.Uri
  * 后端为「发布为应用」部署的中继服务，默认值已内置，接入即可用。
  */
 object AppConfig {
+    /** 平台部署域名（「发布为应用」分配的稳定域名） */
+    const val SITE_HOST = "spl.app.workbuddy.host"
+
+    /**
+     * 平台访问码。裸域名会被网关拦成「链接不完整」，
+     * 因此 WebSocket、网页、账号接口的每一个请求都必须带上 sharecode。
+     */
+    const val SITE_CODE = "QCSF2IFMSA"
+
     /** 中继服务 WebSocket 地址 */
-    const val DEFAULT_SERVER = "wss://spl.app.workbuddy.host/ws"
+    const val DEFAULT_SERVER = "wss://$SITE_HOST/ws?sharecode=$SITE_CODE"
 
     const val PREFS = "streamcast_prefs"
     const val KEY_SERVER = "server"
@@ -29,6 +38,11 @@ object AppConfig {
 
     const val KEY_FPS = "fps"
     const val KEY_QUALITY = "quality"
+
+    /** 最近一次开播拿到的分享码（进程内共享，供首页与直播间展示） */
+    const val KEY_SHARE_CODE = "share_code"
+    @Volatile
+    var lastShareCode: String = ""
 
     const val DEFAULT_FPS = 8
     const val MAX_FPS = 60
@@ -135,18 +149,52 @@ object AppConfig {
     const val REPO_URL = "https://github.com/abc111xy/video-lcs"
 
     /** 由 WebSocket 地址推导出网页接收端地址 */
-    fun webUrl(server: String, room: String): String {
-        var base = server.trim()
+    fun webUrl(server: String, room: String): String =
+        withSiteCode("https://${webHost(server)}/watch.html?room=${Uri.encode(room)}")
+
+    /** 分享码观看地址（平台拦链接时，码本身才是主要传播方式） */
+    fun webCodeUrl(server: String, code: String): String =
+        withSiteCode("https://${webHost(server)}/watch.html?code=${Uri.encode(code)}")
+
+    /**
+     * 给任意 URL 补上平台访问码。
+     * 已带 sharecode 的原样返回；服务器地址自带 query 时用 & 拼接。
+     */
+    fun withSiteCode(url: String): String {
+        val code = SITE_CODE.trim()
+        if (code.isEmpty() || url.contains("sharecode=")) return url
+        return url + (if (url.contains('?')) "&" else "?") + "sharecode=" + code
+    }
+
+    private fun webHost(server: String): String {
+        var base = server.trim().substringBefore('?')
         base = base.removePrefix("wss://").removePrefix("ws://")
         base = base.removePrefix("https://").removePrefix("http://")
         if (base.endsWith("/ws")) base = base.dropLast(3)
         if (base.endsWith("/")) base = base.dropLast(1)
-        return "https://$base/watch.html?room=${Uri.encode(room)}"
+        return base
+    }
+
+    /**
+     * 分享码判定：规整后 6 位且至少含一个字母。
+     * 纯数字仍按房间号处理，避免和 6 位房间号混淆。
+     */
+    fun looksLikeShareCode(raw: String): Boolean {
+        val s = normalizeShareCode(raw)
+        return s.length == 6 && s.any { it in 'A'..'Z' }
+    }
+
+    fun normalizeShareCode(raw: String): String =
+        raw.trim().uppercase().filter { it in '0'..'9' || it in 'A'..'Z' }
+
+    fun formatShareCode(raw: String): String {
+        val s = normalizeShareCode(raw)
+        return if (s.length == 6) s.substring(0, 3) + "-" + s.substring(3) else raw.trim()
     }
 
     /** 由 WebSocket 地址推导出 HTTP API 根地址（账号接口用） */
     fun httpBase(server: String): String {
-        val trimmed = server.trim()
+        val trimmed = server.trim().substringBefore('?')
         var base = trimmed.removePrefix("wss://").removePrefix("ws://")
         base = base.removePrefix("https://").removePrefix("http://")
         if (base.endsWith("/ws")) base = base.dropLast(3)

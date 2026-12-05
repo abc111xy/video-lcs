@@ -97,6 +97,25 @@
   .tip { font-size: 11.5px; color: var(--muted); line-height: 1.65; margin-top: 9px; }
   .tip.err { color: var(--err); }
   .tip.ok { color: var(--ok); }
+
+  /* 分享码：平台拦链接时的替代传播方式 */
+  .share {
+    display: none; margin-bottom: 12px; padding: 12px 10px 10px; border-radius: 10px;
+    border: 1px solid rgba(59,130,246,.38); background: rgba(59,130,246,.09); text-align: center;
+  }
+  .share.on { display: block; }
+  .share .lbl { font-size: 10.5px; letter-spacing: 2px; color: var(--muted); }
+  .share .code {
+    margin: 4px 0 2px; font-size: 26px; font-weight: 800; letter-spacing: 4px;
+    font-variant-numeric: tabular-nums; user-select: all;
+  }
+  .share .hint { font-size: 11px; color: var(--muted); line-height: 1.55; }
+  .share .btns { display: flex; gap: 7px; margin-top: 9px; }
+  .share .btns button {
+    flex: 1; padding: 8px; border-radius: 7px; font: inherit; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer;
+  }
+  .share .btns button.ghost { background: transparent; color: var(--text); border-color: var(--line); }
   .adv { margin-top: 10px; }
   .adv summary { font-size: 11.5px; color: var(--muted); cursor: pointer; }
 
@@ -179,6 +198,15 @@
     </div>
 
     <div class="box">
+      <div class="share" id="share">
+        <div class="lbl">网 站 分 享 码</div>
+        <div class="code" id="shareCode">QCSF2IFMSA</div>
+        <div class="hint">对方打开 <b>spl.app.workbuddy.host</b><br />分享码 <b>QCSF2IFMSA</b> · 房间号 <b id="shareRoom">----</b></div>
+        <div class="btns">
+          <button id="copyCode">复制分享码</button>
+          <button id="copyLink" class="ghost">复制邀请</button>
+        </div>
+      </div>
       <h2>直播</h2>
       <div class="field">
         <label for="room">房间号</label>
@@ -192,7 +220,7 @@
         <input id="nick" type="text" maxlength="20" placeholder="显示在观看端" />
       </div>
       <button class="go" id="toggle">开始直播</button>
-      <div class="tip" id="tip">开播需登录账号；观看端输入房间号即可收看。</div>
+      <div class="tip" id="tip">开播需登录账号；开播后会生成 6 位分享码，对方在首页或 App 输入即可收看。</div>
 
       <details class="adv">
         <summary>服务器地址</summary>
@@ -218,7 +246,7 @@
     </div>
     <div class="tip err" id="loginTip"></div>
     <button class="go" id="loginBtn">登录</button>
-    <div class="foot">在浏览器打开 <a href="https://spl.app.workbuddy.host" target="_blank">spl.app.workbuddy.host</a> 注册</div>
+    <div class="foot">在浏览器打开 <a href="https://spl.app.workbuddy.host/?sharecode=QCSF2IFMSA" target="_blank">spl.app.workbuddy.host</a> 注册</div>
   </div>
 </div>
 
@@ -227,7 +255,16 @@
   var $ = function (id) { return document.getElementById(id); };
   var TOKEN_KEY = 'spl_token';
   var SERVER_KEY = 'spl_server';
-  var DEFAULT_SERVER = 'https://spl.app.workbuddy.host';
+  /** 平台部署域名与访问码：裸域名会被网关拦成「链接不完整」 */
+  var SITE_HOST = 'spl.app.workbuddy.host';
+  var SITE_CODE = 'QCSF2IFMSA';
+  var DEFAULT_SERVER = 'https://' + SITE_HOST;
+
+  /** 统一给请求补上平台访问码（已带则不重复） */
+  function withCode(u) {
+    if (!SITE_CODE || u.indexOf('sharecode=') >= 0) return u;
+    return u + (u.indexOf('?') >= 0 ? '&' : '?') + 'sharecode=' + SITE_CODE;
+  }
 
   var source = 'camera';
   var stream = null, ws = null, running = false, timer = null, statTimer = null;
@@ -236,7 +273,7 @@
 
   function token() { return localStorage.getItem(TOKEN_KEY) || ''; }
   function server() { return (localStorage.getItem(SERVER_KEY) || DEFAULT_SERVER).replace(/\/+$/, ''); }
-  function wsUrl() { return server().replace(/^http/, 'ws') + '/ws'; }
+  function wsUrl() { return withCode(server().replace(/^http/, 'ws') + '/ws'); }
   function randRoom() { return String(Math.floor(1000 + Math.random() * 9000)); }
   function setTip(t, k) { var el = $('tip'); el.className = 'tip' + (k ? ' ' + k : ''); el.textContent = t; }
   function setStatus(t, live) { $('status').textContent = t; $('dot').className = live ? 'on' : ''; }
@@ -278,7 +315,7 @@
     var t = token();
     $('authBtn').textContent = t ? '退出' : '登录';
     if (!t) { $('who').textContent = ''; return; }
-    fetch(server() + '/api/auth/me', { headers: { 'X-Auth-Token': t } })
+    fetch(withCode(server() + '/api/auth/me'), { headers: { 'X-Auth-Token': t } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
         if (d && d.user) $('who').textContent = d.user.nickname || d.user.email;
@@ -302,7 +339,7 @@
     $('loginBtn').disabled = true;
     $('loginTip').textContent = '登录中…';
     try {
-      var r = await fetch(server() + '/api/auth/login', {
+      var r = await fetch(withCode(server() + '/api/auth/login'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email, password: pw }),
       });
@@ -383,7 +420,7 @@
       ws.onmessage = function (ev) {
         if (typeof ev.data !== 'string') return;
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-        if (m.type === 'joined') { settled = true; $('sViewers').textContent = m.receivers || 0; resolve(); }
+        if (m.type === 'joined') { settled = true; $('sViewers').textContent = m.receivers || 0; resolve(m); }
         else if (m.type === 'error') {
           if (!settled) { settled = true; reject(new Error(m.message || '加入房间失败')); }
           else setTip(m.message, 'err');
@@ -447,8 +484,9 @@
     }
 
     setTip('正在连接服务器…');
+    var joined;
     try {
-      await connect(room);
+      joined = await connect(room);
     } catch (e) {
       closeSource(); $('toggle').disabled = false; setTip(e.message, 'err'); return;
     }
@@ -459,7 +497,8 @@
     $('toggle').classList.add('stop');
     $('room').disabled = true;
     setStatus('直播中 · 房间 ' + room, true);
-    setTip('已开播，房间号 ' + room, 'ok');
+    showShare(joined && joined.code);
+    setTip('已开播 · 分享码 ' + SITE_CODE + ' / 房间号 ' + room, 'ok');
     sendMeta();
 
     timer = setInterval(pump, Math.max(40, Math.round(1000 / (parseInt($('fps').value, 10) || 15))));
@@ -489,9 +528,46 @@
     $('toggle').disabled = false;
     $('room').disabled = false;
     $('sFps').textContent = '0'; $('sKbps').textContent = '0'; $('sViewers').textContent = '0';
+    $('share').classList.remove('on');
+    shareCode = '';
     setStatus(reason === 'disconnected' ? '连接已断开' : '未开播', false);
     if (reason !== 'disconnected') setTip('直播已结束');
   }
+
+  function showShare(code) {
+    shareCode = code || '';
+    $('shareCode').textContent = SITE_CODE;
+    $('shareRoom').textContent = $('room').value.trim() || '----';
+    $('share').classList.add('on');
+  }
+
+  function copyText(text, okMsg) {
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) { /* ignore */ }
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { setTip(okMsg, 'ok'); },
+        function () { fallback(); setTip(okMsg, 'ok'); });
+    } else {
+      fallback();
+      setTip(okMsg, 'ok');
+    }
+  }
+
+  $('copyCode').onclick = function () {
+    copyText(SITE_CODE, '分享码已复制：' + SITE_CODE);
+  };
+  $('copyLink').onclick = function () {
+    var text = '我在直播｜网站 ' + SITE_HOST + ' 分享码 ' + SITE_CODE +
+      ' 房间号 ' + ($('room').value.trim() || '----');
+    copyText(text, '邀请文案已复制');
+  };
 
   $('toggle').onclick = function () { running ? stop() : start(); };
 

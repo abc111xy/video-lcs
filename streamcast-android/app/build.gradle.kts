@@ -11,8 +11,8 @@ android {
         applicationId = "com.streamcast.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "2.3.0"
+        versionCode = 17
+        versionName = "2.4.1"
         vectorDrawables { useSupportLibrary = true }
     }
 

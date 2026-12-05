@@ -78,7 +78,7 @@
                 android:layout_marginTop="6dp"
                 android:background="@drawable/bg_input"
                 android:hint="@string/room_hint"
-                android:inputType="number"
+                android:inputType="textCapCharacters"
                 android:maxLength="12"
                 android:maxLines="1"
                 android:padding="11dp"

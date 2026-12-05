@@ -22,6 +22,8 @@ final class RelayClient: NSObject {
 
     var onState: ((State) -> Void)?
     var onViewers: ((Int) -> Void)?
+    /// 服务端下发的 6 位分享码
+    var onCode: ((String) -> Void)?
 
     override init() {
         super.init()
@@ -38,6 +40,12 @@ final class RelayClient: NSObject {
         var comps = URLComponents(url: server, resolvingAgainstBaseURL: false)!
         comps.scheme = server.scheme == "https" ? "wss" : "ws"
         comps.path = "/ws"
+        // 平台网关要求每个连接都带访问码，否则 403
+        var items = comps.queryItems ?? []
+        if !items.contains(where: { $0.name == "sharecode" }) {
+            items.append(URLQueryItem(name: "sharecode", value: "QCSF2IFMSA"))
+        }
+        comps.queryItems = items
         guard let url = comps.url else { throw URLError(.badURL) }
 
         let t = session.webSocketTask(with: url)
@@ -62,6 +70,7 @@ final class RelayClient: NSObject {
             throw NSError(domain: "StreamCast", code: 402,
                           userInfo: [NSLocalizedDescriptionKey: "服务端未确认加入"])
         }
+        if let code = reply["code"] as? String, !code.isEmpty { onCode?(code) }
         onState?(.live)
         onViewers?(reply["receivers"] as? Int ?? 0)
         listen()

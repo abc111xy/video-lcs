@@ -7,6 +7,8 @@
 - **中继服务**：Node.js + WebSocket，房间式转发，可单机部署
 - **网页接收端**：打开链接即可观看，支持 H.264 / H.265 解码、全屏与亮/暗主题
 - **下载分发**：官网首屏即下载，链接由服务端现场签发（HMAC + 10 分钟时效 + 次数上限）
+- **平台访问码**：部署域名必须带 `?sharecode=` 才能打开，四端已内置
+- **房间短码**：6 位纯文本码代替观看链接，微信/短信里发一串字符即可入房
 - **数据存储**：PostgreSQL（用户、会话、验证码、资料、开播审计）
 - **邮件**：默认「直投 MX」，无需任何第三方账号
 
@@ -26,6 +28,8 @@
 | 桌面开播 | Electron：摄像头或整屏采集 → JPEG 帧 → 中继，Windows 免安装 zip / Linux AppImage |
 | 网页开播 | 浏览器 `getUserMedia` 采集摄像头，无需安装；设备切换、镜像、画质帧率可调 |
 | 下载分发 | `/api/download/ticket` 签发 HMAC 票据；`/dl/:platform?t=` 校验后回源，过期/超次/跨平台一律拒绝 |
+| 平台访问码 | `https://spl.app.workbuddy.host/?sharecode=QCSF2IFMSA`；裸域名会被网关拦成「链接不完整」，WebSocket 与接口同理 |
+| 房间短码 | 主播开播即签发 6 位码；观众在首页/App 输入即可入房，避免平台折叠外链；按 IP 限流防枚举 |
 
 ## 架构
 
@@ -112,6 +116,38 @@ streamcast-ios/           iOS 端（SwiftUI，工程源码）
 - 限流：单 IP 每分钟 8 次、每小时 40 次，超出返回 429
 - 失败提示：过期 / 超次 / 伪造分别返回 403 与对应说明页
 
+### 平台访问码（部署网关要求）
+
+「发布为应用」分配的域名受网关保护，裸域名直接返回 403「链接不完整」，**每一个请求都必须带
+`?sharecode=QCSF2IFMSA`**（WebSocket 也一样）：
+
+```
+网页      https://spl.app.workbuddy.host/?sharecode=QCSF2IFMSA
+观看      https://spl.app.workbuddy.host/watch.html?room=5150&sharecode=QCSF2IFMSA
+WebSocket wss://spl.app.workbuddy.host/ws?sharecode=QCSF2IFMSA
+```
+
+- 安卓：`AppConfig.SITE_HOST / SITE_CODE`，`withSiteCode()` 统一给 WS 与账号接口补码
+- 桌面：`app/index.html` 的 `SITE_HOST / SITE_CODE`，`withCode()` 补码
+- iOS：`ContentView.siteCode` + `RelayClient.connect` 的 `queryItems`
+- 浏览器：首次带码访问会种下 cookie，站内页面与接口无需再带；对外分享一律给「域名 + 码」
+
+### 房间短码（链接被平台拦截时）
+
+部分平台会把站外链接折叠、限流甚至直接拦截，导致「把链接发给对方」这一步走不通。
+分享码把「中继地址 + 房间号」压成 6 位短码，纯文本就能传递：
+
+```
+主播开播 ──▶ join(room, role=sender) ──▶ 服务端签发 6 位码（如 3PT-DTG）
+观众      ──▶ 首页 / App 输入 3PT-DTG ──▶ GET /api/share?code=3PT-DTG
+          ◀── { room:"5150", live:true } ──▶ WebSocket join(room)
+```
+
+- 码表去掉 `0 O 1 I L`，展示成 `ABC-123`，手抄不易错；强制含字母，和纯数字房间号区分
+- 与房间同生命周期：同一房间反复开播沿用同一个码，下播后保留 30 分钟并明确提示「直播已结束」
+- 解析接口按 IP 限流（30 次/分钟），避免枚举；响应不包含主播账号信息
+- 不落库：码存在中继进程内存里，重启即失效，不会留下过期脏数据
+
 ## 快速开始
 
 ### 后端
@@ -146,6 +182,9 @@ echo "sdk.dir=/path/to/android-sdk" > local.properties
 因此网页端、桌面端、安卓接收端无需改动即可观看。预览与推流复用同一个相机会话（一次采集、两路输出），
 切前后镜头会重启采集、房间号不变，观众端 1~2 秒自动恢复画面。
 
+接收端（`ReceiverActivity`）的输入框同时接受「6 位分享码」与「房间号」：含字母按分享码走，
+纯数字按房间号走，旧用法不受影响。
+
 ### 桌面端（Windows / Linux）
 
 ```bash
@@ -158,7 +197,8 @@ npm run dist     # 打包 zip(Windows) + AppImage(Linux)
 ### 网页接收端 / 网页开播
 
 ```
-https://你的域名/watch.html?room=房间号&auto=1   # 观看
+https://你的域名/watch.html?room=房间号&auto=1   # 观看（房间号）
+https://你的域名/watch.html?code=ABC-123&auto=1  # 观看（分享码）
 https://你的域名/broadcast.html                  # 用摄像头开播（需登录）
 ```
 

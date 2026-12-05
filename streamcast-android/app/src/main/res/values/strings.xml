@@ -5,8 +5,8 @@
 
     <string name="sender_subtitle">屏幕直播 · 发送端</string>
     <string name="label_server">中继服务地址</string>
-    <string name="label_room">房间号</string>
-    <string name="room_hint">4 位数字</string>
+    <string name="label_room">房间号 / 短码</string>
+    <string name="room_hint">如 ABC-123，也可直接填房间号</string>
     <string name="btn_overlay_perm">① 申请浮窗权限</string>
     <string name="btn_notify_perm">② 申请通知权限</string>
     <string name="btn_start">开始屏幕直播</string>

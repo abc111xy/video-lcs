@@ -1,7 +1,7 @@
 {
   "name": "streamcast-desktop",
   "productName": "StreamCast",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "description": "流式频传输 · 桌面开播端（摄像头 / 屏幕）",
   "main": "main.js",
   "author": "StreamCast",

@@ -1,8 +1,13 @@
 import SwiftUI
 import AVFoundation
+import UIKit
 
 struct ContentView: View {
     // MARK: - 可调参数
+    /** 平台部署域名 + 访问码：裸域名会被网关拦成「链接不完整」 */
+    private let siteHost = "spl.app.workbuddy.host"
+    private let siteCode = "QCSF2IFMSA"
+
     @State private var server = UserDefaults.standard.string(forKey: "server") ?? "https://spl.app.workbuddy.host"
     @State private var room = String(Int.random(in: 1000...9999))
     @State private var nick = ""
@@ -24,6 +29,8 @@ struct ContentView: View {
     @State private var viewers = 0
     @State private var frames = 0
     @State private var startedAt: Date?
+    /// 开播后服务端下发的分享码
+    @State private var shareCode = ""
 
     private var isLive: Bool { state == .live }
 
@@ -32,6 +39,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     preview
+                    if isLive { shareCard }
                     if token.isEmpty { loginCard } else { controlCard }
                     footerLinks
                 }
@@ -97,6 +105,29 @@ struct ContentView: View {
         }
         .aspectRatio(9.0 / 16.0, contentMode: .fit)
         .frame(maxHeight: 380)
+    }
+
+    /// 分享卡片：平台域名必须带分享码才能打开，邀请按纯文本发更不容易被折叠
+    private var shareCard: some View {
+        VStack(spacing: 6) {
+            Text("网站分享码").font(.caption2).foregroundStyle(.secondary).tracking(2)
+            Text(siteCode)
+                .font(.system(size: 24, weight: .heavy, design: .monospaced))
+                .textSelection(.enabled)
+            Text("打开 \(siteHost)\n分享码 \(siteCode) · 房间号 \(room)")
+                .font(.caption2).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button {
+                UIPasteboard.general.string =
+                    "我在直播｜网站 \(siteHost) 分享码 \(siteCode) 房间号 \(room)"
+            } label: {
+                Text("复制邀请").font(.footnote.weight(.semibold))
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func stat(_ title: String, _ value: String) -> some View {
@@ -194,7 +225,7 @@ struct ContentView: View {
             .buttonStyle(isLive ? .bordered : .borderedProminent)
             .tint(isLive ? .red : .accentColor)
 
-            Text("开播会持续使用摄像头，建议连接电源。观看端输入房间号即可收看。")
+            Text("开播会持续使用摄像头，建议连接电源。观看端输入分享码即可收看。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(16)
@@ -205,9 +236,9 @@ struct ContentView: View {
         VStack(spacing: 6) {
             Text("服务器：\(server)").font(.caption2).foregroundStyle(.secondary)
             HStack(spacing: 12) {
-                Link("用户协议", destination: URL(string: server + "/terms.html")!)
-                Link("隐私政策", destination: URL(string: server + "/privacy.html")!)
-                Link("实验性功能声明", destination: URL(string: server + "/disclaimer.html")!)
+                Link("用户协议", destination: URL(string: withCode(server + "/terms.html"))!)
+                Link("隐私政策", destination: URL(string: withCode(server + "/privacy.html"))!)
+                Link("实验性功能声明", destination: URL(string: withCode(server + "/disclaimer.html"))!)
             }
             .font(.caption2)
         }
@@ -216,12 +247,18 @@ struct ContentView: View {
 
     // MARK: - 动作
 
+    /// 给任意地址补上平台访问码（已带则不重复）
+    private func withCode(_ url: String) -> String {
+        if url.contains("sharecode=") { return url }
+        return url + (url.contains("?") ? "&" : "?") + "sharecode=" + siteCode
+    }
+
     private func login() async {
         loggingIn = true
         loginError = ""
         defer { loggingIn = false }
         do {
-            guard let url = URL(string: server + "/api/auth/login") else { throw URLError(.badURL) }
+            guard let url = URL(string: self.withCode(server + "/api/auth/login")) else { throw URLError(.badURL) }
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -272,6 +309,7 @@ struct ContentView: View {
                 capture.onError = { msg in DispatchQueue.main.async { loginError = msg } }
                 relay.onState = { s in DispatchQueue.main.async { state = s } }
                 relay.onViewers = { n in DispatchQueue.main.async { viewers = n } }
+                relay.onCode = { code in DispatchQueue.main.async { shareCode = code } }
 
                 try capture.start(cfg)
                 try await relay.connect(server: base, room: room, name: nick, token: token)
@@ -293,6 +331,7 @@ struct ContentView: View {
         state = .idle
         startedAt = nil
         viewers = 0
+        shareCode = ""
     }
 }
 

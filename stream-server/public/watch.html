@@ -37,7 +37,7 @@
     font: inherit; font-size: 14px; border-radius: 8px; border: 1px solid var(--line);
     background: var(--panel); color: var(--text); padding: 9px 12px; outline: none;
   }
-  input { width: 130px; letter-spacing: 2px; }
+  input { width: 160px; letter-spacing: 2px; }
   button { background: var(--accent); border-color: var(--accent); font-weight: 600; cursor: pointer; }
   button.ghost { background: transparent; border-color: var(--line); color: var(--muted); }
   button:disabled { opacity: .5; cursor: not-allowed; }
@@ -183,7 +183,7 @@
 </header>
 
 <div class="bar">
-  <input id="room" placeholder="房间号" value="" maxlength="12" />
+  <input id="room" placeholder="房间号 / 短码" value="" maxlength="12" autocomplete="off" spellcheck="false" />
   <button id="connect">连接并观看</button>
   <button id="disconnect" class="ghost">断开</button>
   <button id="fullscreen" class="ghost">全屏</button>
@@ -192,7 +192,7 @@
 
 <div class="stage">
   <div class="screen">
-    <div class="placeholder" id="placeholder">输入与手机端相同的房间号，点击「连接并观看」<br />等待发送端开始推流…</div>
+    <div class="placeholder" id="placeholder">输入房间号（或主播给的短码），点击「连接并观看」<br />等待发送端开始推流…</div>
     <canvas id="h264"></canvas>
     <img id="frame" alt="" style="display:none" />
     <div class="fs-hint" id="fsHint">点击画面或按 Esc 退出全屏</div>
@@ -264,6 +264,11 @@
   const $ = (id) => document.getElementById(id);
   const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   let ws = null, frames = 0, bytes = 0, fpsTimer = null, lastFpsFrames = 0, lastBytes = 0, urlQueue = [];
+  /** 平台访问码：与部署域名绑定，缺了会被网关拦成「链接不完整」 */
+  const SITE_CODE = 'QCSF2IFMSA';
+
+  /** 当前实际房间与短码（输入可能是码，连接时已解析成房间号） */
+  let currentRoom = '', currentCode = '';
 
   /** 实验性功能免责声明版本：与 /disclaimer.html、App 内文案保持一致 */
   const EXP_VERSION = '1.0';
@@ -276,7 +281,8 @@
   let controllerName = '';
 
   const params = new URLSearchParams(location.search);
-  if (params.get('room')) $('room').value = params.get('room');
+  if (params.get('code')) $('room').value = params.get('code');
+  else if (params.get('room')) $('room').value = params.get('room');
   const autoConnect = params.get('auto') === '1';
 
   function setStatus(text, cls) {
@@ -285,16 +291,54 @@
   }
 
   // ---------------------------------------------------------------- 连接
-  function connect() {
-    const room = $('room').value.trim();
-    if (!room) { alert('请输入房间号'); return; }
+  /** 6 位、含字母 → 视为分享码；纯数字仍按房间号 */
+  function looksLikeCode(v) {
+    const s = String(v || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+    return s.length === 6 && /[A-Z]/.test(s);
+  }
+
+  async function resolveShareCode(v) {
+    const r = await fetch('/api/share?code=' + encodeURIComponent(v));
+    let d = {};
+    try { d = await r.json(); } catch (e) {}
+    if (!r.ok) throw new Error(d.error || '分享码无效');
+    if (!d.live) throw new Error('直播已结束，请向主播要一个新的分享码');
+    return d;
+  }
+
+  async function connect() {
+    const input = $('room').value.trim();
+    if (!input) { alert('请输入分享码或房间号'); return; }
+
+    let room = input;
+    let shareCode = '';
+    if (looksLikeCode(input)) {
+      setStatus('正在解析分享码…', 'wait');
+      try {
+        const d = await resolveShareCode(input);
+        room = d.room;
+        shareCode = d.code;
+        $('room').value = d.code;
+      } catch (e) {
+        setStatus('分享码不可用', 'err');
+        alert(e.message);
+        return;
+      }
+    }
+
+    currentRoom = room;
+    currentCode = shareCode;
+
     disconnect();
     setStatus('连接中…', 'wait');
-    ws = new WebSocket(wsProto + location.host + '/ws');
+    // 网关要求每个连接都带平台分享码
+      ws = new WebSocket(wsProto + location.host + '/ws?sharecode=' + SITE_CODE);
     ws.binaryType = 'arraybuffer';
 
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'join', room, role: 'receiver', name: myName }));
+      const join = { type: 'join', room, role: 'receiver', name: myName };
+      if (shareCode) join.code = shareCode;
+      ws.send(JSON.stringify(join));
     };
     ws.onmessage = (ev) => {
       if (typeof ev.data === 'string') {
@@ -329,7 +373,8 @@
     switch (m.type) {
       case 'joined':
         myCid = m.cid || '';
-        setStatus('已加入房间 ' + m.room + '，等待画面…', 'wait');
+        if (m.code) { currentCode = m.code; $('room').value = m.code; }
+        setStatus('已加入房间 ' + m.room + (currentCode ? ' · ' + currentCode : '') + '，等待画面…', 'wait');
         if (m.control && m.control.active) {
           controllerName = m.control.name || '其他观众';
           controlState = 'idle';

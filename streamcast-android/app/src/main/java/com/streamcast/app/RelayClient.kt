@@ -29,7 +29,9 @@ class RelayClient(
     /** 昵称：主播端显示在浮窗，接收端用于「谁在申请控制」 */
     private val displayName: String = "",
     /** 直播来源标记：screen / camera（仅发送端使用） */
-    private val mode: String = ""
+    private val mode: String = "",
+    /** 分享码：接收端可只给码，由服务端解析出房间号 */
+    private val code: String = ""
 ) {
 
     interface Listener {
@@ -39,6 +41,8 @@ class RelayClient(
         fun onFrame(bytes: ByteArray)
         fun onClosed(reason: String)
         fun onFailure(message: String)
+        /** 服务端下发的分享码（主播入房时生成，观众入房时回带） */
+        fun onShareCode(code: String) {}
     }
 
     /** 关闭 Nagle 算法，避免小包被攒着等 ACK（音频帧只有几百字节，最坏会引入约 40ms 延迟） */
@@ -87,14 +91,15 @@ class RelayClient(
 
     fun connect() {
         listener.onConnecting()
-        val request = Request.Builder().url(serverUrl).build()
+        val request = Request.Builder().url(AppConfig.withSiteCode(serverUrl)).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 val join = JSONObject()
                     .put("type", "join")
-                    .put("room", room)
                     .put("role", role)
                     .put("name", displayName.ifBlank { "android-$role" })
+                // 有分享码就只发码，没有才发房间号（服务端二选一解析）
+                if (code.isNotBlank()) join.put("code", code) else join.put("room", room)
                 // 开播需要登录态；隐私模式让房间不出现在大厅
                 if (!token.isNullOrEmpty()) join.put("token", token)
                 if (role == "sender") {
@@ -114,7 +119,11 @@ class RelayClient(
                 }
                 val type = json.optString("type")
                 when (type) {
-                    "joined" -> listener.onConnected(json.optString("room", room))
+                    "joined" -> {
+                        val shareCode = json.optString("code", "")
+                        if (shareCode.isNotBlank()) listener.onShareCode(shareCode)
+                        listener.onConnected(json.optString("room", room))
+                    }
                     "error" -> listener.onFailure(json.optString("message", "服务端拒绝连接"))
                     else -> listener.onControl(type, json)
                 }

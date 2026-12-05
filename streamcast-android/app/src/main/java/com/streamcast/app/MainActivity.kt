@@ -336,6 +336,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startCameraLive() {
+        AppConfig.lastShareCode = ""
         if (room().isEmpty()) {
             toast("请先填写房间号")
             return
@@ -381,6 +382,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startScreenLive(resultCode: Int, data: Intent) {
+        AppConfig.lastShareCode = ""
         val intent = Intent(this, StreamService::class.java).apply {
             action = StreamService.ACTION_START
             putExtra(StreamService.EXTRA_RESULT_CODE, resultCode)
@@ -448,12 +450,16 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         StreamService.onStats = { stats -> runOnUiThread { renderLiveStats(stats) } }
         StreamService.onState = { text -> runOnUiThread { binding.tvLiveState.text = text } }
+        StreamService.onShareCode = { runOnUiThread { refreshLiveState() } }
+        CameraStreamService.onShareCode = { runOnUiThread { refreshLiveState() } }
         refreshLiveState()
     }
 
     override fun onStop() {
         StreamService.onStats = null
         StreamService.onState = null
+        StreamService.onShareCode = null
+        CameraStreamService.onShareCode = null
         super.onStop()
     }
 
@@ -471,8 +477,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnScreen.visibility = if (live) View.GONE else View.VISIBLE
         binding.tvHint.visibility = if (live) View.GONE else View.VISIBLE
         if (live) {
+            val code = shareCodeNow()
+            val tail = if (code.isBlank()) "" else " · $code"
             binding.tvLiveState.text =
-                if (camera) "摄像头直播中 · 房间 ${room()}" else "屏幕直播中 · 房间 ${room()}"
+                if (camera) "摄像头直播中 · 房间 ${room()}$tail" else "屏幕直播中 · 房间 ${room()}$tail"
             binding.tvLiveStats.text = "正在等待统计…"
             val color = ContextCompat.getColor(this, R.color.ok)
             binding.dotLive.background.mutate().setTint(color)
@@ -488,12 +496,22 @@ class MainActivity : AppCompatActivity() {
             "${stats.viewers} 人观看 · ${stats.kbps} kbps · ${stats.frames} 帧$turboTag"
     }
 
+    /** 当前直播的分享码：优先取服务内状态，退回进程内缓存 */
+    private fun shareCodeNow(): String {
+        val c = when {
+            StreamService.running -> StreamService.shareCode
+            CameraStreamService.running -> CameraStreamService.shareCode
+            else -> ""
+        }
+        return c.ifBlank { AppConfig.lastShareCode }
+    }
+
     private fun updateHint() {
         val r = room()
-        binding.tvTargetHint.text = if (r.isEmpty()) {
-            "填一个 4 位数字，观看的人输入同样的号码就能看到画面"
+        binding.tvTargetHint.text = if (r.isBlank()) {
+            "填一个 4 位数字房间号，观看的人打开网站输入即可"
         } else {
-            "网页观看：${AppConfig.webUrl(server(), r).removePrefix("https://")}"
+            "网站 ${AppConfig.SITE_HOST} · 分享码 ${AppConfig.SITE_CODE} · 房间号 $r"
         }
     }
 
