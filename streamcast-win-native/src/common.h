@@ -17,6 +17,18 @@ struct Frame {
     std::vector<uint8_t> bgra;   // 32bpp BGRA，自上而下
 };
 
+/**
+ * 采集出来的原始帧：直接指向采集缓冲区，不拷贝。
+ * stride 可为负（摄像头常见自下而上），表示每行字节数的绝对值。
+ * 指针只在采集器下一次 grab 之前有效。
+ */
+struct RawFrame {
+    const uint8_t* bgra = nullptr;
+    int w = 0;
+    int h = 0;
+    int stride = 0;
+};
+
 inline std::string toUtf8(const std::wstring& w) {
     if (w.empty()) return {};
     int n = ::WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);

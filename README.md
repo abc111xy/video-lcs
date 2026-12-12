@@ -2,7 +2,7 @@
 
 把手机或电脑的画面实时传给任何人：**采集 → 中继 → 播放**。自带账号体系、用户中心、隐私房间与设备音频同步，并提供 H.265 传输与远程控制两项实验性能力。
 
-- **发送端**：Android App（摄像头 / 屏幕+内录音频）、Windows 原生客户端（C++，摄像头/整屏）、Linux 桌面端（Electron）、网页（仅摄像头）、iOS 工程源码
+- **发送端**：Android App（摄像头 / 屏幕+内录音频）、Windows 原生客户端（C++，H.264 硬编 / 悬浮窗 / 系统声音）、Linux 桌面端（Electron）、网页（仅摄像头）、iOS 工程源码
 - **接收端**：Android App、任意浏览器
 - **中继服务**：Node.js + WebSocket，房间式转发，可单机部署
 - **网页接收端**：打开链接即可观看，支持 H.264 / H.265 解码、全屏与亮/暗主题
@@ -25,10 +25,12 @@
 | 传输优化 | 自适应码率、拥塞闸门、重同步、单房间独享加速 |
 | H.265（实验） | HEVC 硬编硬解，同画质省 30%~50% 带宽；设备不支持时自动回退 H.264 |
 | 远程控制（实验） | 主播授权后，观看端可点击/滑动其屏幕；浮窗确认、单控制者、30 分钟上限、随时收回 |
-| 桌面开播（Windows） | C++ 原生 Win32：Media Foundation 摄像头 / GDI 整屏 → 双线性缩放 → WIC JPEG → WinHTTP WebSocket，单文件 320 KB 免安装 |
+| 桌面开播（Windows） | C++ 原生 Win32：MF 摄像头 / DXGI 整屏 → 定点双线性缩放 + BGRA→NV12 → MF H.264 硬编（不可用时回退 WIC JPEG）→ 发送队列 + WinHTTP WebSocket；单文件 390 KB 免安装 |
 | 桌面开播（Linux） | Electron：摄像头或整屏采集 → JPEG 帧 → 中继，AppImage 分发 |
 | 网页开播 | 浏览器 `getUserMedia` 采集摄像头，无需安装；设备切换、镜像、画质帧率可调 |
 | 下载分发 | `/api/download/ticket` 签发 HMAC 票据；`/dl/:platform?t=` 校验后回源，过期/超次/跨平台一律拒绝 |
+| Windows 悬浮窗 | 开播后置顶显示迷你预览与实时码率/观众数，可拖动，5 秒无操作自动折叠 |
+| 系统声音 | Windows 端 WASAPI loopback + AAC；安卓端屏幕内录 |
 | 平台访问码 | `https://spl.app.workbuddy.host/?sharecode=QCSF2IFMSA`；裸域名会被网关拦成「链接不完整」，WebSocket 与接口同理 |
 | 房间短码 | 主播开播即签发 6 位码；观众在首页/App 输入即可入房，避免平台折叠外链；按 IP 限流防枚举 |
 
@@ -196,10 +198,16 @@ sudo apt install g++-mingw-w64-x86-64
 ./streamcast-win-native/build.sh          # 产物 build/StreamCast.exe
 ```
 
-- 采集：Media Foundation Source Reader（RGB32）+ GDI `BitBlt` 整屏
-- 缩放：自写双线性（contain，补黑边），与网页端 `fitMedia` 行为一致
-- 编码：WIC JPEG，质量滑杆 30–90
-- 传输：WinHTTP WebSocket（`wss://…/ws?sharecode=…`），二进制帧裸 JPEG
+- 采集：Media Foundation Source Reader（RGB32）+ DXGI Desktop Duplication（不可用时回退 GDI `BitBlt`）
+- 缩放+转换：一次遍历完成 contain 等比缩放与 BGRA→NV12，源尺寸与目标一致时走零缩放快路径
+- 编码：Media Foundation H.264（`MFTEnumEx` 优先硬件，其次系统软编），AVCC→Annex-B、SPS/PPS 随关键帧前置；
+  编码器不可用时自动回退 WIC JPEG，保证任何 Win10/11 都能开播
+- 传输：WinHTTP WebSocket（`wss://…/ws?sharecode=…`），独立发送线程 + 3 帧上限队列，
+  积压字节数直接喂给自适应码率（AIMD）与拥塞跳帧（高水位丢帧 + `0x05` 重同步）
+- 声音：WASAPI loopback 抓系统声音 → AAC(ADTS) → `0x02` 音频帧，失败只提示不影响视频
+- 稳定性：断线自动重连（重新 join + meta + 关键帧），编码器中途失效自动降级 JPEG
+- 悬浮窗：置顶迷你预览 + 时长/码率/观众数，可拖动、5 秒自动折叠、一键停止
+- 其它：托盘图标、F9 开始/停止、F10 悬浮窗、窗口位置与配置持久化
 - 界面：纯 Win32 控件 + 自绘深色主题，无 Electron、无 WebView、无外部 DLL
 
 ### Linux 桌面端（Electron）

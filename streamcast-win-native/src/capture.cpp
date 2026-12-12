@@ -1,4 +1,4 @@
-// 采集实现：屏幕 GDI / 摄像头 Media Foundation / WIC JPEG
+// 采集实现：屏幕 DXGI / GDI、摄像头 Media Foundation、WIC JPEG、缩略图
 #include "capture.h"
 
 #include <mfapi.h>
@@ -6,16 +6,12 @@
 #include <mfreadwrite.h>
 #include <mferror.h>
 #include <wincodec.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <mutex>
-
-#pragma comment(lib, "mfplat.lib")
-#pragma comment(lib, "mfreadwrite.lib")
-#pragma comment(lib, "mfuuid.lib")
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "windowscodecs.lib")
 
 // ---------------------------------------------------------------- 缩放
 
@@ -30,7 +26,6 @@ void blitFit(uint8_t* dst, int dw, int dh, const uint8_t* src, int sw, int sh) {
     int ox = (dw - fw) / 2;
     int oy = (dh - fh) / 2;
 
-    // 双线性采样（源坐标按像素中心对齐）
     for (int y = 0; y < fh; ++y) {
         double sy = (y + 0.5) * sh / fh - 0.5;
         int y0 = (int)std::floor(sy);
@@ -41,11 +36,12 @@ void blitFit(uint8_t* dst, int dw, int dh, const uint8_t* src, int sw, int sh) {
         uint8_t* drow = dst + ((size_t)(oy + y) * dw + ox) * 4;
         const uint8_t* r0 = src + (size_t)y0 * sw * 4;
         const uint8_t* r1 = src + (size_t)y1 * sw * 4;
+        int ify = (int)(fy * 256.0);
 
         for (int x = 0; x < fw; ++x) {
             double sx = (x + 0.5) * sw / fw - 0.5;
             int x0 = (int)std::floor(sx);
-            double fx = sx - x0;
+            int ifx = (int)((sx - x0) * 256.0);
             int x1 = std::min(sw - 1, std::max(0, x0 + 1));
             x0 = std::min(sw - 1, std::max(0, x0));
 
@@ -55,10 +51,57 @@ void blitFit(uint8_t* dst, int dw, int dh, const uint8_t* src, int sw, int sh) {
             const uint8_t* p11 = r1 + (size_t)x1 * 4;
 
             for (int c = 0; c < 4; ++c) {
-                double top = p00[c] + (p10[c] - p00[c]) * fx;
-                double bot = p01[c] + (p11[c] - p01[c]) * fx;
-                int v = (int)std::lround(top + (bot - top) * fy);
-                drow[(size_t)x * 4 + c] = (uint8_t)std::min(255, std::max(0, v));
+                int top = p00[c] * (256 - ifx) + p10[c] * ifx;
+                int bot = p01[c] * (256 - ifx) + p11[c] * ifx;
+                drow[(size_t)x * 4 + c] = (uint8_t)((top * (256 - ify) + bot * ify) >> 16);
+            }
+        }
+    }
+}
+
+/**
+ * 缩略图：cover 裁剪（填满不改形），双线性取样。
+ * 只用于界面预览，目标尺寸很小（320×180），成本可忽略。
+ */
+void makeThumb(const RawFrame& src, int dw, int dh, std::vector<uint8_t>& out) {
+    out.resize((size_t)dw * dh * 4);
+    if (!src.bgra || src.w <= 0 || src.h <= 0 || src.stride == 0) {
+        std::memset(out.data(), 0, out.size());
+        return;
+    }
+    const int absStride = src.stride < 0 ? -src.stride : src.stride;
+    double scale = std::max((double)dw / src.w, (double)dh / src.h);
+    double cropW = dw / scale, cropH = dh / scale;
+    double ox = (src.w - cropW) * 0.5, oy = (src.h - cropH) * 0.5;
+
+    for (int y = 0; y < dh; ++y) {
+        double sy = oy + (y + 0.5) / scale - 0.5;
+        int y0 = (int)std::floor(sy);
+        int fy = (int)((sy - y0) * 256.0);
+        int y1 = y0 + 1;
+        y0 = std::min(src.h - 1, std::max(0, y0));
+        y1 = std::min(src.h - 1, std::max(0, y1));
+
+        const uint8_t* base0 = src.bgra + (size_t)(src.stride < 0 ? (src.h - 1 - y0) : y0) * absStride;
+        const uint8_t* base1 = src.bgra + (size_t)(src.stride < 0 ? (src.h - 1 - y1) : y1) * absStride;
+        uint8_t* drow = out.data() + (size_t)y * dw * 4;
+
+        for (int x = 0; x < dw; ++x) {
+            double sx = ox + (x + 0.5) / scale - 0.5;
+            int x0 = (int)std::floor(sx);
+            int fx = (int)((sx - x0) * 256.0);
+            int x1 = x0 + 1;
+            x0 = std::min(src.w - 1, std::max(0, x0));
+            x1 = std::min(src.w - 1, std::max(0, x1));
+
+            const uint8_t* p00 = base0 + (size_t)x0 * 4;
+            const uint8_t* p10 = base0 + (size_t)x1 * 4;
+            const uint8_t* p01 = base1 + (size_t)x0 * 4;
+            const uint8_t* p11 = base1 + (size_t)x1 * 4;
+            for (int c = 0; c < 4; ++c) {
+                int top = p00[c] * (256 - fx) + p10[c] * fx;
+                int bot = p01[c] * (256 - fx) + p11[c] * fx;
+                drow[(size_t)x * 4 + c] = (uint8_t)((top * (256 - fy) + bot * fy) >> 16);
             }
         }
     }
@@ -69,6 +112,75 @@ void blitFit(uint8_t* dst, int dw, int dh, const uint8_t* src, int sw, int sh) {
 bool ScreenCapture::open(const CaptureOptions& opt, std::wstring& err) {
     close();
     opt_ = opt;
+    if (openDxgi()) return true;
+    return openGdi(err);
+}
+
+bool ScreenCapture::openDxgi() {
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    D3D_FEATURE_LEVEL lvl = D3D_FEATURE_LEVEL_11_0;
+    HRESULT hr = ::D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                     D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                     D3D11_SDK_VERSION, &dev, &lvl, &ctx);
+    if (FAILED(hr) || !dev || !ctx) {
+        if (dev) dev->Release();
+        if (ctx) ctx->Release();
+        return false;
+    }
+
+    IDXGIDevice* dxdev = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    IDXGIOutput* output = nullptr;
+    IDXGIOutput1* output1 = nullptr;
+    IDXGIOutputDuplication* dup = nullptr;
+
+    bool ok = false;
+    if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dxdev))) && dxdev &&
+        SUCCEEDED(dxdev->GetAdapter(&adapter)) && adapter &&
+        SUCCEEDED(adapter->EnumOutputs(0, &output)) && output &&
+        SUCCEEDED(output->QueryInterface(IID_PPV_ARGS(&output1))) && output1 &&
+        SUCCEEDED(output1->DuplicateOutput(dev, &dup)) && dup) {
+        DXGI_OUTDUPL_DESC desc{};
+        dup->GetDesc(&desc);
+        sw_ = (int)desc.ModeDesc.Width;
+        sh_ = (int)desc.ModeDesc.Height;
+        if (sw_ > 0 && sh_ > 0) {
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width = (UINT)sw_;
+            td.Height = (UINT)sh_;
+            td.MipLevels = 1;
+            td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_STAGING;
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* staging = nullptr;
+            if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &staging)) && staging) {
+                staging_ = staging;
+                ok = true;
+            }
+        }
+    }
+
+    if (output1) output1->Release();
+    if (output) output->Release();
+    if (adapter) adapter->Release();
+    if (dxdev) dxdev->Release();
+
+    if (ok) {
+        dev_ = dev;
+        ctx_ = ctx;
+        dup_ = dup;
+        return true;
+    }
+    if (dup) dup->Release();
+    dev->Release();
+    ctx->Release();
+    return false;
+}
+
+bool ScreenCapture::openGdi(std::wstring& err) {
     sw_ = ::GetSystemMetrics(SM_CXSCREEN);
     sh_ = ::GetSystemMetrics(SM_CYSCREEN);
     if (sw_ <= 0 || sh_ <= 0) {
@@ -97,22 +209,71 @@ bool ScreenCapture::open(const CaptureOptions& opt, std::wstring& err) {
     return true;
 }
 
-bool ScreenCapture::grab(Frame& out) {
-    if (!srcDc_ || !srcBits_) return false;
+bool ScreenCapture::grabDxgi(RawFrame& out) {
+    auto* ctx = (ID3D11DeviceContext*)ctx_;
+    auto* staging = (ID3D11Texture2D*)staging_;
+    auto* dup = (IDXGIOutputDuplication*)dup_;
+    if (!ctx || !staging || !dup) return false;
 
+    if (mapped_) { ctx->Unmap(staging, 0); mapped_ = false; }
+
+    DXGI_OUTDUPL_FRAME_INFO info{};
+    IDXGIResource* res = nullptr;
+    HRESULT hr = dup->AcquireNextFrame(8, &info, &res);
+    if (hr == DXGI_ERROR_WAIT_TIMEOUT) return false;   // 画面没变化
+    if (FAILED(hr)) return false;
+
+    ID3D11Texture2D* tex = nullptr;
+    if (res) {
+        res->QueryInterface(IID_PPV_ARGS(&tex));
+        res->Release();
+    }
+    if (!tex) { dup->ReleaseFrame(); return false; }
+
+    ctx->CopyResource(staging, tex);
+    tex->Release();
+    dup->ReleaseFrame();
+
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m)) || !m.pData) return false;
+    mapped_ = true;
+
+    out.bgra = (const uint8_t*)m.pData;
+    out.w = sw_;
+    out.h = sh_;
+    out.stride = (int)m.RowPitch;
+    return true;
+}
+
+bool ScreenCapture::grabGdi(RawFrame& out) {
+    if (!srcDc_ || !srcBits_) return false;
     HDC screen = ::GetDC(nullptr);
     BOOL ok = ::BitBlt(srcDc_, 0, 0, sw_, sh_, screen, 0, 0, SRCCOPY | CAPTUREBLT);
     ::ReleaseDC(nullptr, screen);
     if (!ok) return false;
 
-    out.w = opt_.targetW;
-    out.h = opt_.targetH;
-    out.bgra.resize((size_t)out.w * out.h * 4);
-    blitFit(out.bgra.data(), out.w, out.h, srcBits_, sw_, sh_);
+    out.bgra = srcBits_;
+    out.w = sw_;
+    out.h = sh_;
+    out.stride = sw_ * 4;
     return true;
 }
 
+bool ScreenCapture::grab(RawFrame& out) {
+    if (dup_) return grabDxgi(out);
+    return grabGdi(out);
+}
+
 void ScreenCapture::close() {
+    if (mapped_ && ctx_) {
+        ((ID3D11DeviceContext*)ctx_)->Unmap((ID3D11Texture2D*)staging_, 0);
+        mapped_ = false;
+    }
+    if (staging_) { ((ID3D11Texture2D*)staging_)->Release(); staging_ = nullptr; }
+    if (dup_) { ((IDXGIOutputDuplication*)dup_)->Release(); dup_ = nullptr; }
+    if (ctx_) { ((ID3D11DeviceContext*)ctx_)->Release(); ctx_ = nullptr; }
+    if (dev_) { ((ID3D11Device*)dev_)->Release(); dev_ = nullptr; }
+
     if (oldSrc_ && srcDc_) { ::SelectObject(srcDc_, oldSrc_); oldSrc_ = nullptr; }
     if (srcBmp_) { ::DeleteObject(srcBmp_); srcBmp_ = nullptr; }
     if (srcDc_) { ::DeleteDC(srcDc_); srcDc_ = nullptr; }
@@ -227,7 +388,7 @@ bool CameraCapture::open(const CaptureOptions& opt, std::wstring& err) {
         return false;
     }
 
-    // 请求 RGB32；先带目标尺寸，不行再退回原生尺寸
+    // 请求 RGB32；先带目标尺寸（省掉后面的大幅缩放），不行再退回原生尺寸
     auto setType = [&](bool withSize) -> HRESULT {
         IMFMediaType* mt = nullptr;
         if (FAILED(::MFCreateMediaType(&mt))) return E_FAIL;
@@ -248,7 +409,6 @@ bool CameraCapture::open(const CaptureOptions& opt, std::wstring& err) {
         return false;
     }
 
-    // 读取实际输出尺寸
     IMFMediaType* cur = nullptr;
     if (SUCCEEDED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur)) && cur) {
         UINT32 w = 0, h = 0;
@@ -266,6 +426,7 @@ bool CameraCapture::open(const CaptureOptions& opt, std::wstring& err) {
 
     reader_ = reader;
     source_ = src;
+    buf_.resize((size_t)srcW_ * srcH_ * 4);
 
     // 丢掉开头几帧，等自动曝光稳定
     for (int i = 0; i < 5; ++i) {
@@ -278,7 +439,7 @@ bool CameraCapture::open(const CaptureOptions& opt, std::wstring& err) {
     return true;
 }
 
-bool CameraCapture::grab(Frame& out) {
+bool CameraCapture::grab(RawFrame& out) {
     if (!reader_) return false;
     IMFSourceReader* reader = (IMFSourceReader*)reader_;
 
@@ -286,8 +447,7 @@ bool CameraCapture::grab(Frame& out) {
     LONGLONG ts = 0;
     IMFSample* sample = nullptr;
     HRESULT hr = reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, &ts, &sample);
-    if (FAILED(hr)) return false;
-    if (!sample) return false;  // 可能只是流事件
+    if (FAILED(hr) || !sample) return false;   // 可能只是流事件
 
     IMFMediaBuffer* buf = nullptr;
     hr = sample->ConvertToContiguousBuffer(&buf);
@@ -306,26 +466,25 @@ bool CameraCapture::grab(Frame& out) {
         cur->Release();
     }
     if (stride == 0) stride = (LONG)srcW_ * 4;
+    const LONG absStride = stride < 0 ? -stride : stride;
+    const size_t rowBytes = (size_t)srcW_ * 4;
 
-    out.w = opt_.targetW;
-    out.h = opt_.targetH;
-    out.bgra.resize((size_t)out.w * out.h * 4);
-
-    // 先按源尺寸摆正到临时缓冲（处理负 stride）
-    static thread_local std::vector<uint8_t> tmp;
-    tmp.resize((size_t)srcW_ * srcH_ * 4);
-    BYTE* dst = tmp.data();
+    if (buf_.size() < (size_t)srcW_ * srcH_ * 4) buf_.resize((size_t)srcW_ * srcH_ * 4);
     for (int y = 0; y < srcH_; ++y) {
-        const BYTE* row = stride > 0 ? (p + (size_t)y * stride)
-                                     : (p + (size_t)(srcH_ - 1 - y) * (-stride));
-        std::memcpy(dst + (size_t)y * srcW_ * 4, row, (size_t)srcW_ * 4);
+        const BYTE* row = stride > 0 ? (p + (size_t)y * absStride)
+                                     : (p + (size_t)(srcH_ - 1 - y) * absStride);
+        std::memcpy(buf_.data() + (size_t)y * rowBytes, row,
+                    std::min(rowBytes, (size_t)absStride));
     }
-
-    blitFit(out.bgra.data(), out.w, out.h, tmp.data(), srcW_, srcH_);
 
     buf->Unlock();
     buf->Release();
     sample->Release();
+
+    out.bgra = buf_.data();
+    out.w = srcW_;
+    out.h = srcH_;
+    out.stride = (int)rowBytes;
     return true;
 }
 
@@ -339,8 +498,6 @@ void CameraCapture::close() {
         source_ = nullptr;
     }
 }
-
-bool CameraCapture::ensureScaler(int, int) { return true; }
 
 // ---------------------------------------------------------------- JPEG
 

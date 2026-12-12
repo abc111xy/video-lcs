@@ -74,6 +74,7 @@ bool WsClient::connect(std::wstring& err) {
     session_ = session;
     conn_ = conn;
     ws_ = ws;
+    open_ = true;
     return true;
 }
 
@@ -125,11 +126,13 @@ void WsClient::loop() {
         }
     }
 
+    open_ = false;
     if (onClose) onClose();
 }
 
 void WsClient::close() {
     closing_ = true;
+    open_ = false;
     HINTERNET ws = nullptr, conn = nullptr, session = nullptr;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -144,6 +147,101 @@ void WsClient::close() {
     }
     if (conn) ::WinHttpCloseHandle(conn);
     if (session) ::WinHttpCloseHandle(session);
+}
+
+// ---------------------------------------------------------------- 发送队列
+
+void FrameSender::start(WsClient* ws) {
+    stop();
+    ws_ = ws;
+    running_ = true;
+    broken_ = false;
+    sent_ = 0;
+    bytes_ = 0;
+    pending_ = 0;
+    th_ = std::thread(&FrameSender::run, this);
+}
+
+void FrameSender::stop() {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        running_ = false;
+    }
+    cv_.notify_all();
+    if (th_.joinable()) th_.join();
+    clear();
+}
+
+void FrameSender::clear() {
+    std::lock_guard<std::mutex> lock(mu_);
+    q_.clear();
+    pending_ = 0;
+}
+
+bool FrameSender::pushVideo(std::vector<uint8_t>&& data) {
+    if (data.empty()) return false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!running_) return false;
+        // 只保留最近的 3 帧：积压对直播没有任何价值
+        int videos = 0;
+        for (auto& it : q_) if (it.video) ++videos;
+        while (videos >= 3) {
+            for (auto it2 = q_.begin(); it2 != q_.end(); ++it2) {
+                if (it2->video) {
+                    pending_ -= it2->data.size();
+                    q_.erase(it2);
+                    --videos;
+                    break;
+                }
+            }
+        }
+        pending_ += data.size();
+        q_.push_back(Item{std::move(data), true});
+    }
+    cv_.notify_one();
+    return true;
+}
+
+bool FrameSender::pushCritical(std::vector<uint8_t>&& data, size_t maxPending) {
+    if (data.empty()) return false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!running_) return false;
+        if (q_.size() >= maxPending) return false;
+        pending_ += data.size();
+        q_.push_back(Item{std::move(data), false});
+    }
+    cv_.notify_one();
+    return true;
+}
+
+void FrameSender::run() {
+    ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    for (;;) {
+        Item item;
+        {
+            std::unique_lock<std::mutex> lock(mu_);
+            cv_.wait(lock, [&] { return !q_.empty() || !running_; });
+            if (q_.empty()) {
+                if (!running_) break;
+                continue;
+            }
+            item = std::move(q_.front());
+            q_.pop_front();
+        }
+        pending_ -= item.data.size();
+
+        WsClient* ws = ws_;
+        if (!ws) { broken_ = true; continue; }
+        if (!ws->sendBinary(item.data.data(), item.data.size())) {
+            broken_ = true;
+            clear();
+            continue;
+        }
+        sent_ += 1;
+        bytes_ += (long long)item.data.size();
+    }
 }
 
 // ---------------------------------------------------------------- HTTP

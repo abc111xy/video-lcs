@@ -6,8 +6,11 @@
 #include <shellapi.h>
 
 #include "common.h"
+#include "audio.h"
 #include "capture.h"
+#include "encoder.h"
 #include "net.h"
+#include "overlay.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,18 +24,20 @@
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "shell32.lib")
 
 // ---------------------------------------------------------------- 常量
 
 enum : int {
     IDC_SRC_CAM = 1001, IDC_SRC_SCREEN,
     IDC_DEVICE, IDC_RES, IDC_FPS,
-    IDC_QUALITY, IDC_MIRROR,
+    IDC_QUALITY, IDC_MIRROR, IDC_AUDIO,
     IDC_ROOM, IDC_RAND, IDC_NICK,
     IDC_TOGGLE, IDC_COPY,
-    IDC_STATUS, IDC_INFO, IDC_STAT, IDC_ACCOUNT,
+    IDC_STATUS, IDC_INFO, IDC_STAT, IDC_ACCOUNT, IDC_FLOAT,
     IDC_LOGIN_EMAIL, IDC_LOGIN_PASS, IDC_LOGIN_GO, IDC_LOGIN_ERR,
     IDC_LOGIN_L1, IDC_LOGIN_L2,
+    IDM_TRAY_SHOW = 2001, IDM_TRAY_LIVE, IDM_TRAY_QUIT,
 };
 
 #define WM_APP_PREVIEW  (WM_APP + 1)
@@ -40,6 +45,9 @@ enum : int {
 #define WM_APP_ERROR    (WM_APP + 3)
 #define WM_APP_LOGGEDIN (WM_APP + 4)
 #define WM_APP_LOGIN_END (WM_APP + 5)
+#define WM_APP_CODEC     (WM_APP + 6)
+#define WM_APP_TRAY      (WM_APP + 7)
+#define WM_APP_OVERLAY   (WM_APP + 8)
 
 // 深色配色
 static const COLORREF C_BG      = RGB(0x12, 0x14, 0x1A);
@@ -70,6 +78,7 @@ static int g_fps = 15;
 static int g_quality = 65;
 static std::wstring g_room;
 static bool g_mirror = true;
+static bool g_audioOn = false;
 
 static HWND g_login = nullptr;
 static std::atomic<bool> g_loginOpen{false};
@@ -85,24 +94,59 @@ static int S(int v) { return ::MulDiv(v, g_dpi, 96); }
 
 struct Session {
     WsClient ws;
+    FrameSender sender;
+    VideoEncoder enc;
+    AudioCapture audio;
+    bool audioOn = false;
+    std::wstring audioError;
     std::thread wsThread, capThread;
+
     std::atomic<bool> running{false};
     std::atomic<bool> joined{false};
+    std::atomic<bool> rejoin{false};
     std::atomic<int> viewers{0};
-    std::atomic<long long> frames{0};
-    std::atomic<long long> bytes{0};
+    std::atomic<long long> frames{0};      // 已编码帧数
+    std::atomic<long long> bytes{0};       // 已编码字节数
+    std::atomic<int> encFps{0};            // 实际编码帧率
+    std::atomic<int> sendFps{0};
+
     std::wstring room, nick;
     int quality = 65, fps = 15;
     bool camera = true, mirror = true;
     int deviceIndex = 0;
+    int resIdx = 1;
+    std::wstring codecName = L"JPEG";
+    ULONGLONG startedAt = 0;
 
-    std::mutex prevMu;
-    Frame preview;
-    bool hasPreview = false;
+    // 自适应码率（AIMD）
+    int maxBitrate = 2500;
+    int curBitrate = 2500;
+    int congested = 0, clear = 0;
+    ULONGLONG lastBitrateChange = 0;
+    bool degraded = false;
+
+    // 拥塞跳帧
+    bool dropping = false;
+    bool resyncPending = false;
+
+    std::mutex thumbMu;
+    std::vector<uint8_t> thumb;
+    int thumbW = 0, thumbH = 0;
+    bool hasThumb = false;
+    std::atomic<bool> thumbDirty{false};
 };
 
 static std::mutex g_sessMu;
 static Session* g_session = nullptr;
+static OverlayWindow g_overlay;
+static bool g_overlayWanted = true;   // 用户是否希望显示悬浮窗
+static int g_overlayX = -1, g_overlayY = -1;
+static HBITMAP g_prevDib = nullptr;
+static void* g_prevBits = nullptr;
+static int g_prevW = 0, g_prevH = 0;
+static ULONGLONG g_lastThumbPush = 0;
+static NOTIFYICONDATAW g_nid{};
+static bool g_trayAdded = false;
 
 // ---------------------------------------------------------------- 工具
 
@@ -131,6 +175,10 @@ static void loadConfig() {
     g_resIdx = _wtoi(read(L"res", L"1").c_str());
     g_source = _wtoi(read(L"source", L"0").c_str());
     g_mirror = read(L"mirror", L"1") == L"1";
+    g_audioOn = read(L"audio", L"0") == L"1";
+    g_overlayWanted = read(L"overlay", L"1") == L"1";
+    g_overlayX = _wtoi(read(L"overlayX", L"-1").c_str());
+    g_overlayY = _wtoi(read(L"overlayY", L"-1").c_str());
     if (g_fps <= 0) g_fps = 15;
     if (g_quality < 20) g_quality = 65;
 }
@@ -146,6 +194,10 @@ static void saveConfig() {
     ::WritePrivateProfileStringW(L"user", L"res", std::to_wstring(g_resIdx).c_str(), ini.c_str());
     ::WritePrivateProfileStringW(L"user", L"source", std::to_wstring(g_source).c_str(), ini.c_str());
     ::WritePrivateProfileStringW(L"user", L"mirror", g_mirror ? L"1" : L"0", ini.c_str());
+    ::WritePrivateProfileStringW(L"user", L"audio", g_audioOn ? L"1" : L"0", ini.c_str());
+    ::WritePrivateProfileStringW(L"user", L"overlay", g_overlayWanted ? L"1" : L"0", ini.c_str());
+    ::WritePrivateProfileStringW(L"user", L"overlayX", std::to_wstring(g_overlayX).c_str(), ini.c_str());
+    ::WritePrivateProfileStringW(L"user", L"overlayY", std::to_wstring(g_overlayY).c_str(), ini.c_str());
 }
 
 static std::wstring jsonStr(const std::string& utf8, const char* key) {
@@ -176,6 +228,15 @@ static void setStat(const std::wstring& s) {
 
 static void setInfo(const std::wstring& s) {
     ::SetWindowTextW(::GetDlgItem(g_hwnd, IDC_INFO), s.c_str());
+}
+
+static void dbgLog(const char* line) {
+    FILE* f = nullptr;
+    if (fopen_s(&f, "C:\\sc-debug.txt", "a") == 0 && f) {
+        fputs(line, f);
+        fputc('\n', f);
+        fclose(f);
+    }
 }
 
 static COLORREF g_statusColor = C_MUTED;
@@ -278,7 +339,8 @@ static void drawButton(const DRAWITEMSTRUCT* dis) {
 static void drawCheckbox(const DRAWITEMSTRUCT* dis) {
     HDC dc = dis->hDC;
     RECT rc = dis->rcItem;
-    bool checked = ::SendMessageW(dis->hwndItem, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    // BS_OWNERDRAW 会覆盖按钮类型，BM_GETCHECK 对它无效，状态直接读全局变量
+    bool checked = (dis->CtlID == IDC_MIRROR) ? g_mirror : g_audioOn;
     ::FillRect(dc, &rc, g_brBg);
 
     RECT box = { rc.left, rc.top + (rc.bottom - rc.top - S(18)) / 2,
@@ -332,26 +394,58 @@ static std::string buildJoin(const Session& s) {
 
 static void capThreadProc(Session* s);
 
+static int estimateBitrateKbps(int w, int h, int fps) {
+    double px = (double)w * h;
+    double base = 2200.0 * (px / (1280.0 * 720.0));
+    base *= (fps / 30.0);
+    base *= 0.8 + (g_quality - 30) / 60.0 * 0.4;
+    int v = (int)(base + 0.5);
+    return std::max(600, std::min(8000, v));
+}
+
+static void sendMeta(Session* s, int w, int h) {
+    char meta[256];
+    sprintf_s(meta, "{\"type\":\"meta\",\"width\":%d,\"height\":%d,\"fps\":%d,\"quality\":%d,\"codec\":\"%s\"}",
+              w, h, s->fps, s->quality, s->enc.isH264() ? "h264" : "jpeg");
+    s->ws.sendText(meta);
+}
+
 static void wsThreadProc(Session* s) {
     ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    std::wstring err;
-    if (!s->ws.connect(err)) {
-        postError(err);
-        s->running = false;
-        return;
-    }
-    s->ws.onText = [s](const std::string& t) {
-        auto* copy = new std::string(t);
-        ::PostMessageW(g_hwnd, WM_APP_SERVER, 0, (LPARAM)copy);
-    };
-    s->ws.onClose = [s]() {
-        if (s->running) {
-            s->running = false;
-            postError(L"与服务器断开，直播已停止");
+
+    int fails = 0;
+    while (s->running) {
+        std::wstring err;
+        bool ok = s->ws.connect(err);
+        if (ok) {
+            fails = 0;
+            s->ws.onText = [s](const std::string& t) {
+                auto* copy = new std::string(t);
+                ::PostMessageW(g_hwnd, WM_APP_SERVER, 0, (LPARAM)copy);
+            };
+            s->ws.onClose = [s]() {
+                s->joined = false;
+                s->sender.clear();
+            };
+            s->ws.sendText(buildJoin(*s));
+            s->ws.loop();          // 阻塞到连接断开
+            s->joined = false;
+            if (!s->running) break;
+            // 断线重连：采集线程继续跑，队列满了自然丢帧
+            s->rejoin = true;
+            for (int i = 0; i < 10 && s->running; ++i) ::Sleep(100);
+            continue;
         }
-    };
-    s->ws.sendText(buildJoin(*s));
-    s->ws.loop();
+
+        if (!s->running) break;
+        ++fails;
+        if (fails > 5) {
+            postError(err.empty() ? L"连接服务器失败" : err);
+            s->running = false;
+            break;
+        }
+        for (int i = 0; i < 10 && s->running; ++i) ::Sleep(100);
+    }
 }
 
 static void capThreadProc(Session* s) {
@@ -360,69 +454,163 @@ static void capThreadProc(Session* s) {
     for (int i = 0; i < 120 && s->running && !s->joined; ++i) ::Sleep(100);
     if (!s->running || !s->joined) return;
 
-    std::unique_ptr<Capture> cap;
-    int shortSide = (s->camera ? (g_resIdx == 0 ? 720 : (g_resIdx == 1 ? 720 : 1080)) : 720);
-    if (s->camera) shortSide = (g_resIdx <= 0 ? 480 : (g_resIdx == 1 ? 720 : 1080));
-    int w = shortSide * 16 / 9, h = shortSide;
-    // 横屏 16:9：短边是高
-    w = (shortSide * 16 / 9) & ~1;
-    h = shortSide & ~1;
+    const int shortSide = (s->resIdx <= 0) ? 480 : (s->resIdx == 1 ? 720 : 1080);
+    int w = (shortSide * 16 / 9) & ~1;
+    int h = shortSide & ~1;
 
     CaptureOptions opt;
     opt.targetW = w;
     opt.targetH = h;
 
+    std::unique_ptr<Capture> cap;
     if (s->camera) {
         auto cam = std::make_unique<CameraCapture>();
         cam->setDeviceIndex(s->deviceIndex);
         std::wstring err;
-        if (!cam->open(opt, err)) {
-            postError(err);
-            s->running = false;
-            return;
-        }
+        if (!cam->open(opt, err)) { postError(err); s->running = false; return; }
         cap = std::move(cam);
     } else {
         auto scr = std::make_unique<ScreenCapture>();
         std::wstring err;
-        if (!scr->open(opt, err)) {
-            postError(err);
-            s->running = false;
-            return;
-        }
+        if (!scr->open(opt, err)) { postError(err); s->running = false; return; }
         cap = std::move(scr);
     }
 
-    // 通知服务端画面参数
-    char meta[256];
-    sprintf_s(meta, "{\"type\":\"meta\",\"width\":%d,\"height\":%d,\"fps\":%d,\"quality\":%d,\"codec\":\"jpeg\"}",
-              w, h, s->fps, s->quality);
-    s->ws.sendText(meta);
+    s->maxBitrate = estimateBitrateKbps(w, h, s->fps);
+    s->curBitrate = s->maxBitrate;
+    s->lastBitrateChange = ::GetTickCount64();
 
-    int interval = 1000 / (s->fps > 0 ? s->fps : 15);
-    Frame frame;
-    std::vector<uint8_t> jpg;
+    std::wstring encErr;
+    if (!s->enc.open(w, h, s->fps, s->curBitrate, s->quality, VideoEncoder::Auto, encErr)) {
+        postError(encErr);
+        s->running = false;
+        return;
+    }
+    s->codecName = s->enc.codecLabel();
+    ::PostMessageW(g_hwnd, WM_APP_CODEC, 0, 0);
 
-    while (s->running) {
-        ULONGLONG t0 = ::GetTickCount64();
-        if (cap->grab(frame)) {
-            if (encodeJpeg(frame, s->quality, jpg) && !jpg.empty()) {
-                if (!s->ws.sendBinary(jpg.data(), jpg.size())) break;
-                s->bytes += (long long)jpg.size();
-                s->frames++;
-                {
-                    std::lock_guard<std::mutex> lock(s->prevMu);
-                    s->preview = frame;
-                    s->hasPreview = true;
-                }
-                ::PostMessageW(g_hwnd, WM_APP_PREVIEW, 0, 0);
-            }
+    s->sender.start(&s->ws);
+    sendMeta(s, w, h);
+    s->startedAt = ::GetTickCount64();
+
+    if (s->audioOn) {
+        if (!s->audio.start(&s->ws, &s->sender, 128)) {
+            s->audioError = s->audio.error();
+            ::PostMessageW(g_hwnd, WM_APP_CODEC, 1, 0);
         }
-        int used = (int)(::GetTickCount64() - t0);
-        int wait = interval - used;
-        if (wait > 0) ::Sleep(wait);
     }
 
+    const int interval = 1000 / (s->fps > 0 ? s->fps : 15);
+    ULONGLONG next = ::GetTickCount64();
+    int frameNo = 0;
+    int encFails = 0;
+    RawFrame raw;
+    EncodeResult er;
+    std::vector<uint8_t> thumb;
+
+    while (s->running) {
+        ULONGLONG now = ::GetTickCount64();
+        if (now < next) {
+            ULONGLONG wait = next - now;
+            ::Sleep((DWORD)(wait > 20 ? 20 : wait));
+            continue;
+        }
+        next += interval;
+        // 落后超过一帧就不追：直播要的是"当前"，不是补帧
+        if (next + interval < now) next = now + interval;
+
+        if (s->rejoin.exchange(false)) {
+            sendMeta(s, w, h);
+            s->enc.forceKeyframe();
+        }
+
+        if (!cap->grab(raw)) {
+            ::Sleep(4);        // 屏幕静止 / 摄像头暂时没给帧
+            continue;
+        }
+
+        // ---- 拥塞跳帧：积压说明链路跟不上，直接丢到直播边缘
+        size_t pend = s->sender.pendingBytes();
+        if (!s->dropping && pend > 512 * 1024) {
+            s->dropping = true;
+            s->resyncPending = true;
+        } else if (s->dropping && pend < 128 * 1024) {
+            s->dropping = false;
+        }
+        if (s->resyncPending) {
+            std::vector<uint8_t> resync(1, 0x05);
+            s->sender.pushCritical(std::move(resync));
+            s->enc.forceKeyframe();
+            s->resyncPending = false;
+        }
+
+        // ---- 自适应码率：队列积压降档，长时间空闲回升
+        if (pend > 384 * 1024) { ++s->congested; s->clear = 0; }
+        else if (pend < 64 * 1024) { ++s->clear; s->congested = 0; }
+        ULONGLONG now2 = ::GetTickCount64();
+        if (now2 - s->lastBitrateChange > 1500) {
+            int floorKbps = std::max(400, s->maxBitrate / 3);
+            if (s->congested >= 2 && s->curBitrate > floorKbps) {
+                s->curBitrate = std::max(floorKbps, s->curBitrate * 3 / 4);
+                s->enc.setBitrateKbps(s->curBitrate);
+                s->lastBitrateChange = now2;
+                s->congested = 0;
+                s->degraded = true;
+            } else if (s->clear >= 6 && s->curBitrate < s->maxBitrate) {
+                s->curBitrate = std::min(s->maxBitrate,
+                                         s->curBitrate + std::max(80, s->maxBitrate / 8));
+                s->enc.setBitrateKbps(s->curBitrate);
+                s->lastBitrateChange = now2;
+                s->clear = 0;
+            }
+        }
+
+        if (!s->enc.encode(raw, er)) {
+            // 硬件编码器中途失效时自动退回 JPEG，避免一直黑屏
+            if (++encFails > 30 && s->enc.isH264()) {
+                s->enc.close();
+                std::wstring e2;
+                s->enc.open(w, h, s->fps, s->curBitrate, s->quality, VideoEncoder::JpegOnly, e2);
+                s->codecName = s->enc.codecLabel();
+                sendMeta(s, w, h);
+                ::PostMessageW(g_hwnd, WM_APP_CODEC, 0, 0);
+                encFails = 0;
+            }
+            continue;
+        }
+        encFails = 0;
+
+        const size_t frameBytes = er.frame.size();
+        const bool key = er.keyframe;
+
+        if (!er.config.empty()) s->sender.pushCritical(std::move(er.config));
+        if (!er.frame.empty()) {
+            // 拥塞期间只放关键帧，否则接收端等不到可解码的帧
+            if (!s->dropping || key) {
+                s->sender.pushVideo(std::move(er.frame));
+                s->bytes += (long long)frameBytes;
+                s->frames++;
+            }
+        }
+
+        ++frameNo;
+        if ((frameNo % 3) == 0) {
+            makeThumb(raw, 320, 180, thumb);
+            {
+                std::lock_guard<std::mutex> lock(s->thumbMu);
+                s->thumb = thumb;
+                s->thumbW = 320;
+                s->thumbH = 180;
+                s->hasThumb = true;
+            }
+            s->thumbDirty = true;
+            ::PostMessageW(g_hwnd, WM_APP_PREVIEW, 0, 0);
+        }
+    }
+
+    s->audio.stop();
+    s->sender.stop();
+    s->enc.close();
     cap->close();
     s->running = false;
 }
@@ -573,6 +761,19 @@ static void updateUiForLive(bool live) {
     ::EnableWindow(::GetDlgItem(g_hwnd, IDC_ROOM), !live);
     ::EnableWindow(::GetDlgItem(g_hwnd, IDC_NICK), !live);
     ::EnableWindow(::GetDlgItem(g_hwnd, IDC_DEVICE), !live);
+    ::SetWindowTextW(::GetDlgItem(g_hwnd, IDC_FLOAT), L"悬浮窗");
+    ::InvalidateRect(g_hwnd, nullptr, TRUE);
+}
+
+static void showOverlay(bool on) {
+    g_overlayWanted = on;
+    if (on) {
+        if (g_overlayX >= 0 && g_overlayY >= 0) g_overlay.moveTo(g_overlayX, g_overlayY);
+        g_overlay.show(true);
+    } else {
+        g_overlay.show(false);
+    }
+    saveConfig();
     ::InvalidateRect(g_hwnd, nullptr, TRUE);
 }
 
@@ -593,6 +794,7 @@ static void stopLive() {
 
     ::KillTimer(g_hwnd, 1);
     updateUiForLive(false);
+    g_overlay.show(false);
     setStatus(L"已停止", C_MUTED);
     setStat(L"观看 0 · 0 fps · 0.0 Mbps");
     InvalidateRect(g_hwnd, nullptr, TRUE);
@@ -625,9 +827,11 @@ static void startLive() {
     s->nick = nick;
     s->camera = (g_source == 0);
     s->deviceIndex = g_camIdx;
+    s->resIdx = g_resIdx;
     s->fps = g_fps;
     s->quality = g_quality;
     s->mirror = g_mirror;
+    s->audioOn = g_audioOn;
     s->running = true;
 
     {
@@ -641,7 +845,7 @@ static void startLive() {
     setInfo(L"房间 " + room + L" · 分享码 " SITE_CODE);
     setStat(L"观看 0 · 0 fps · 0.0 Mbps");
 
-    g_lastFrames = 0; g_lastBytes = 0; g_lastTick = ::GetTickCount64();
+    if (g_overlayWanted) showOverlay(true);
 
     s->wsThread = std::thread(wsThreadProc, s);
     s->capThread = std::thread(capThreadProc, s);
@@ -660,13 +864,15 @@ static void layout(HWND h) {
     move(IDC_RES, 566, 100, 116, 200);
     move(IDC_FPS, 738, 100, 84, 200);
     move(IDC_QUALITY, 76, 148, 240, 30);
-    move(IDC_MIRROR, 380, 148, 120, 28);
+    move(IDC_MIRROR, 370, 148, 104, 28);
+    move(IDC_AUDIO, 480, 148, 150, 28);
     move(IDC_ROOM, 76, 194, 120, 34);
     move(IDC_RAND, 204, 194, 64, 34);
     move(IDC_NICK, 348, 194, 180, 34);
     move(IDC_TOGGLE, 28, 248, 180, 46);
-    move(IDC_COPY, 220, 248, 140, 46);
-    move(IDC_STATUS, 376, 262, 496, 24);
+    move(IDC_COPY, 220, 248, 132, 46);
+    move(IDC_FLOAT, 360, 248, 116, 46);
+    move(IDC_STATUS, 488, 262, 384, 24);
     move(IDC_ACCOUNT, 760, 22, 112, 32);
 
     ::SetWindowPos(::GetDlgItem(h, IDC_DEVICE), nullptr, 0, 0, 0, 0,
@@ -712,7 +918,7 @@ static void paintMain(HWND h, HDC dc) {
     label(L"画质", 28, 148, 44);
     label(L"房间号", 28, 194, 48);
     label(L"昵称", 300, 194, 44);
-    label(L"推流不镜像，仅预览翻转", 510, 148, 220);
+    label(L"屏幕直播可把系统声音一起推出去", 642, 148, 250);
 
     // 画质数值
     wchar_t q[8];
@@ -725,43 +931,49 @@ static void paintMain(HWND h, HDC dc) {
     RECT pv = { S(28), S(318), rc.right - S(28), S(758) };
     fillRound(dc, pv, RGB(0x0A, 0x0C, 0x10), 12);
 
-    // 预览画面
+    // 预览画面（缩略图 320×180，绘制时放大，避免每帧搬 2 MB）
     Session* s = nullptr;
     { std::lock_guard<std::mutex> lock(g_sessMu); s = g_session; }
     bool drew = false;
     if (s) {
-        std::lock_guard<std::mutex> lock(s->prevMu);
-        if (s->hasPreview && !s->preview.bgra.empty()) {
-            int aw = pv.right - pv.left - S(16);
-            int ah = pv.bottom - pv.top - S(16);
-            double sc = (std::min)((double)aw / s->preview.w, (double)ah / s->preview.h);
-            int w = (int)(s->preview.w * sc), hh = (int)(s->preview.h * sc);
+        std::lock_guard<std::mutex> lock(s->thumbMu);
+        if (s->hasThumb && !s->thumb.empty() && s->thumbW > 0) {
+            const int aw = pv.right - pv.left - S(16);
+            const int ah = pv.bottom - pv.top - S(16);
+            double sc = (std::min)((double)aw / s->thumbW, (double)ah / s->thumbH);
+            int w = (int)(s->thumbW * sc), hh = (int)(s->thumbH * sc);
             int x = pv.left + (pv.right - pv.left - w) / 2;
             int y = pv.top + (pv.bottom - pv.top - hh) / 2;
 
-            HDC mem = ::CreateCompatibleDC(dc);
-            BITMAPINFO bi = {};
-            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bi.bmiHeader.biWidth = s->preview.w;
-            bi.bmiHeader.biHeight = -s->preview.h;   // 自上而下
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 32;
-            bi.bmiHeader.biCompression = BI_RGB;
-            void* bits = nullptr;
-            HBITMAP bmp = ::CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-            if (bmp && bits) {
-                memcpy(bits, s->preview.bgra.data(), (size_t)s->preview.w * s->preview.h * 4);
-                HGDIOBJ oldBmp = ::SelectObject(mem, bmp);
+            if (g_prevW != s->thumbW || g_prevH != s->thumbH || !g_prevDib) {
+                if (g_prevDib) { ::DeleteObject(g_prevDib); g_prevDib = nullptr; }
+                BITMAPINFO bi{};
+                bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bi.bmiHeader.biWidth = s->thumbW;
+                bi.bmiHeader.biHeight = -s->thumbH;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+                HDC tmp = ::CreateCompatibleDC(dc);
+                g_prevDib = ::CreateDIBSection(tmp, &bi, DIB_RGB_COLORS, &g_prevBits, nullptr, 0);
+                ::DeleteDC(tmp);
+                g_prevW = s->thumbW;
+                g_prevH = s->thumbH;
+            }
+            if (g_prevDib && g_prevBits) {
+                memcpy(g_prevBits, s->thumb.data(),
+                       (size_t)s->thumbW * s->thumbH * 4);
+                HDC mem = ::CreateCompatibleDC(dc);
+                HGDIOBJ oldBmp = ::SelectObject(mem, g_prevDib);
                 ::SetStretchBltMode(dc, HALFTONE);
                 ::SetBrushOrgEx(dc, 0, 0, nullptr);
-                bool flip = s->mirror && s->camera;   // 仅摄像头预览镜像
+                bool flip = (s->mirror && s->camera);
                 ::StretchBlt(dc, flip ? x + w : x, y, flip ? -w : w, hh,
-                             mem, 0, 0, s->preview.w, s->preview.h, SRCCOPY);
+                             mem, 0, 0, s->thumbW, s->thumbH, SRCCOPY);
                 ::SelectObject(mem, oldBmp);
+                ::DeleteDC(mem);
+                drew = true;
             }
-            if (bmp) ::DeleteObject(bmp);
-            ::DeleteDC(mem);
-            drew = true;
         }
     }
     if (!drew) {
@@ -778,10 +990,18 @@ static void paintMain(HWND h, HDC dc) {
     ::SetTextColor(dc, C_MUTED);
     RECT ir = { S(28), S(770), rc.right - S(28), S(794) };
     std::wstring info = L"网站 " SITE_HOST L" · 分享码 " SITE_CODE;
-    if (!currentRoom().empty()) info = L"房间 " + currentRoom() + L" · " + info;
+    std::wstring curRoom = currentRoom();
+    if (!curRoom.empty()) info = L"房间 " + curRoom + L" · " + info;
+    if (s && s->enc.width() > 0) {
+        info = std::wstring(s->enc.codecLabel()) + L" " +
+               std::to_wstring(s->enc.width()) + L"×" + std::to_wstring(s->enc.height()) +
+               L" · " + info;
+    }
     ::DrawTextW(dc, info.c_str(), -1, &ir, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     ::SelectObject(dc, old);
 }
+
+static void removeTray();
 
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -809,16 +1029,17 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             ::SendMessageW(track, TBM_SETRANGE, TRUE, MAKELONG(30, 90));
             ::SendMessageW(track, TBM_SETPOS, TRUE, g_quality);
 
-            HWND mir = mk(L"BUTTON", L"预览镜像", BS_OWNERDRAW | BS_AUTOCHECKBOX, 380, 148, 120, 28, IDC_MIRROR);
-            ::SendMessageW(mir, BM_SETCHECK, g_mirror ? BST_CHECKED : BST_UNCHECKED, 0);
+            mk(L"BUTTON", L"预览镜像", BS_OWNERDRAW, 370, 148, 104, 28, IDC_MIRROR);
+            mk(L"BUTTON", L"共享系统声音", BS_OWNERDRAW, 480, 148, 150, 28, IDC_AUDIO);
 
             mk(L"EDIT", L"", ES_LEFT | ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER, 76, 194, 120, 34, IDC_ROOM);
             mk(L"BUTTON", L"随机", BS_OWNERDRAW, 204, 194, 64, 34, IDC_RAND);
             mk(L"EDIT", L"", ES_LEFT | ES_AUTOHSCROLL | WS_BORDER, 348, 194, 180, 34, IDC_NICK);
 
             mk(L"BUTTON", L"开始直播", BS_OWNERDRAW, 28, 248, 180, 46, IDC_TOGGLE);
-            mk(L"BUTTON", L"复制邀请", BS_OWNERDRAW, 220, 248, 140, 46, IDC_COPY);
-            mk(L"STATIC", L"准备就绪", SS_LEFT, 376, 262, 496, 24, IDC_STATUS);
+            mk(L"BUTTON", L"复制邀请", BS_OWNERDRAW, 220, 248, 132, 46, IDC_COPY);
+            mk(L"BUTTON", L"悬浮窗", BS_OWNERDRAW, 360, 248, 116, 46, IDC_FLOAT);
+            mk(L"STATIC", L"准备就绪", SS_LEFT, 488, 262, 384, 24, IDC_STATUS);
 
             HWND acc = mk(L"BUTTON", L"登录", BS_OWNERDRAW, 760, 22, 112, 32, IDC_ACCOUNT);
             if (!g_token.empty()) ::SetWindowTextW(acc, L"退出账号");
@@ -891,7 +1112,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
         case WM_DRAWITEM: {
             auto* dis = (DRAWITEMSTRUCT*)l;
-            if (dis->CtlID == IDC_MIRROR) drawCheckbox(dis);
+            if (dis->CtlID == IDC_MIRROR || dis->CtlID == IDC_AUDIO) drawCheckbox(dis);
             else drawButton(dis);
             return TRUE;
         }
@@ -902,17 +1123,42 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             { std::lock_guard<std::mutex> lock(g_sessMu); s = g_session; }
             if (!s || !s->running) return 0;
             ULONGLONG now = ::GetTickCount64();
-            long long f = s->frames.load(), b = s->bytes.load();
+            long long f = s->sender.sentFrames(), b = s->sender.sentBytes();
             double dt = (now - g_lastTick) / 1000.0;
-            if (dt >= 0.5) {
-                int fps = (int)((f - g_lastFrames) / dt + 0.5);
-                double mbps = (b - g_lastBytes) * 8.0 / dt / 1e6;
-                wchar_t buf[160];
-                swprintf_s(buf, L"直播中 · %d 人观看 · %d fps · %.1f Mbps",
-                           s->viewers.load(), fps, mbps);
+            if (dt < 0.8) return 0;
+
+            int fps = (int)((f - g_lastFrames) / dt + 0.5);
+            double mbps = (b - g_lastBytes) * 8.0 / dt / 1e6;
+            g_lastFrames = f;
+            g_lastBytes = b;
+            g_lastTick = now;
+            s->sendFps = fps;
+
+            wchar_t buf[220];
+            if (s->joined) {
+                const wchar_t* audioTag = L"";
+                if (s->audioOn && !s->audio.active()) audioTag = L" · 无系统声音";
+                else if (s->audioOn) audioTag = L" · 有声";
+                swprintf_s(buf, L"%s · %d 人观看 · %d fps · %.1f Mbps%s%s",
+                           s->enc.codecLabel(), s->viewers.load(), fps, mbps,
+                           s->degraded ? L" · 已降码率" : L"", audioTag);
                 setStatus(buf, C_GREEN);
-                g_lastFrames = f; g_lastBytes = b; g_lastTick = now;
+            } else {
+                swprintf_s(buf, L"重连中… · %s · %d fps", s->enc.codecLabel(), fps);
+                setStatus(buf, C_MUTED);
             }
+
+            OverlayState st;
+            st.live = s->joined;
+            st.viewers = s->viewers.load();
+            st.fps = fps;
+            st.mbps = mbps;
+            st.width = s->enc.width();
+            st.height = s->enc.height();
+            st.codec = s->enc.codecLabel();
+            st.room = s->room;
+            st.startedAt = s->startedAt;
+            g_overlay.setState(st);
             return 0;
         }
 
@@ -929,6 +1175,67 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_APP_PREVIEW: {
             RECT pv = { S(28), S(318), S(900 - 28), S(758) };
             ::InvalidateRect(h, &pv, FALSE);
+            // 悬浮窗预览：节流到 5 fps，别跟着采集刷
+            if (g_overlay.visible()) {
+                ULONGLONG now = ::GetTickCount64();
+                if (now - g_lastThumbPush > 200) {
+                    g_lastThumbPush = now;
+                    Session* s = nullptr;
+                    { std::lock_guard<std::mutex> lock(g_sessMu); s = g_session; }
+                    if (s && s->thumbDirty.exchange(false)) {
+                        std::lock_guard<std::mutex> lock(s->thumbMu);
+                        g_overlay.setThumb(s->thumb, s->thumbW, s->thumbH);
+                    }
+                }
+            }
+            return 0;
+        }
+
+        case WM_APP_CODEC: {
+            Session* s = nullptr;
+            { std::lock_guard<std::mutex> lock(g_sessMu); s = g_session; }
+            if (s) {
+                if (w == 1 && !s->audioError.empty()) {
+                    setStatus(std::wstring(L"视频已开播 · 系统声音不可用：") + s->audioError, C_MUTED);
+                } else {
+                    setStatus(std::wstring(L"已连接 · ") + s->enc.codecLabel(), C_GREEN);
+                }
+                setInfo(L"房间 " + s->room + L" · " SITE_CODE);
+            }
+            return 0;
+        }
+
+        case WM_APP_OVERLAY: {
+            if (w == 1) stopLive();
+            else if (w == 2) { ::ShowWindow(h, SW_RESTORE); ::SetForegroundWindow(h); }
+            return 0;
+        }
+
+        case WM_APP_TRAY: {
+            if (l == WM_LBUTTONDBLCLK) {
+                ::ShowWindow(h, SW_RESTORE);
+                ::SetForegroundWindow(h);
+            } else if (l == WM_RBUTTONUP) {
+                HMENU menu = ::CreatePopupMenu();
+                ::AppendMenuW(menu, MF_STRING, IDM_TRAY_SHOW, L"显示主界面");
+                ::AppendMenuW(menu, MF_STRING, IDM_TRAY_LIVE, g_session ? L"停止直播" : L"开始直播");
+                ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                ::AppendMenuW(menu, MF_STRING, IDM_TRAY_QUIT, L"退出");
+                POINT pt;
+                ::GetCursorPos(&pt);
+                ::SetForegroundWindow(h);
+                int cmd = (int)::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                                pt.x, pt.y, 0, h, nullptr);
+                ::DestroyMenu(menu);
+                if (cmd == IDM_TRAY_SHOW) {
+                    ::ShowWindow(h, SW_RESTORE);
+                    ::SetForegroundWindow(h);
+                } else if (cmd == IDM_TRAY_LIVE) {
+                    if (g_session) stopLive(); else startLive();
+                } else if (cmd == IDM_TRAY_QUIT) {
+                    ::DestroyWindow(h);
+                }
+            }
             return 0;
         }
 
@@ -1002,6 +1309,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 wchar_t b[16];
                 swprintf_s(b, L"%d", 1000 + (::GetTickCount() % 9000));
                 ::SetWindowTextW(::GetDlgItem(h, IDC_ROOM), b);
+            } else if (id == IDC_FLOAT) {
+                showOverlay(!g_overlay.visible());
             } else if (id == IDC_COPY) {
                 std::wstring room = currentRoom();
                 copyToClipboard(inviteText(room));
@@ -1039,10 +1348,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     ::SetWindowTextW(::GetDlgItem(h, IDC_FPS), items[idx].c_str());
                     saveConfig();
                 });
+            } else if (id == IDC_AUDIO) {
+                g_audioOn = !g_audioOn;
+                saveConfig();
+                InvalidateRect(::GetDlgItem(h, IDC_AUDIO), nullptr, TRUE);
+                setStatus(g_audioOn ? L"开播后将共享系统声音" : L"已关闭系统声音共享", C_MUTED);
             } else if (id == IDC_MIRROR) {
-                bool cur = ::SendMessageW(::GetDlgItem(h, IDC_MIRROR), BM_GETCHECK, 0, 0) == BST_CHECKED;
-                ::SendMessageW(::GetDlgItem(h, IDC_MIRROR), BM_SETCHECK, cur ? BST_UNCHECKED : BST_CHECKED, 0);
-                g_mirror = !cur;
+                g_mirror = !g_mirror;
                 saveConfig();
                 InvalidateRect(::GetDlgItem(h, IDC_MIRROR), nullptr, TRUE);
                 RECT pv = { S(28), S(318), S(900 - 28), S(758) };
@@ -1051,12 +1363,47 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
 
+        case WM_KEYDOWN: {
+            if (w == VK_F9) {
+                if (g_session) stopLive(); else startLive();
+                return 0;
+            }
+            if (w == VK_F10) {
+                showOverlay(!g_overlay.visible());
+                return 0;
+            }
+            break;
+        }
+
         case WM_DESTROY:
             stopLive();
+            g_overlay.destroy();
+            removeTray();
             ::PostQuitMessage(0);
             return 0;
     }
     return ::DefWindowProcW(h, m, w, l);
+}
+
+// ---------------------------------------------------------------- 托盘
+
+static void addTray(HWND h) {
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = h;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_APP_TRAY;
+    g_nid.hIcon = (HICON)::LoadIconW(g_inst, MAKEINTRESOURCEW(1));
+    if (!g_nid.hIcon) g_nid.hIcon = ::LoadIconW(nullptr, IDI_APPLICATION);
+    wcscpy_s(g_nid.szTip, L"StreamCast · 直播推流");
+    g_trayAdded = ::Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
+}
+
+static void removeTray() {
+    if (g_trayAdded) {
+        ::Shell_NotifyIconW(NIM_DELETE, &g_nid);
+        g_trayAdded = false;
+    }
 }
 
 // ---------------------------------------------------------------- 入口
@@ -1111,6 +1458,17 @@ int APIENTRY wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
 
     BOOL dark = TRUE;
     ::DwmSetWindowAttribute(h, 20, &dark, sizeof(dark));
+
+    // 悬浮窗 + 托盘
+    g_overlay.onStop = [h] { ::PostMessageW(h, WM_APP_OVERLAY, 1, 0); };
+    g_overlay.onShowMain = [h] { ::PostMessageW(h, WM_APP_OVERLAY, 2, 0); };
+    g_overlay.onMoved = [](int x, int y) {
+        g_overlayX = x;
+        g_overlayY = y;
+        saveConfig();
+    };
+    g_overlay.create(inst, g_fontUI);
+    addTray(h);
 
     ::ShowWindow(h, SW_SHOW);
     ::UpdateWindow(h);
