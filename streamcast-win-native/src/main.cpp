@@ -481,22 +481,28 @@ static LRESULT CALLBACK LoginProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 return c;
             };
             mk(L"STATIC", L"邮箱", SS_LEFT, 28, 30, 60, 22, IDC_LOGIN_L1);
-            g_loginEmail = mk(L"EDIT", L"", ES_LEFT | ES_AUTOHSCROLL, 28, 56, 364, 32, IDC_LOGIN_EMAIL);
+            g_loginEmail = mk(L"EDIT", L"", ES_LEFT | ES_AUTOHSCROLL | WS_BORDER, 28, 56, 364, 32, IDC_LOGIN_EMAIL);
             mk(L"STATIC", L"密码", SS_LEFT, 28, 100, 60, 22, IDC_LOGIN_L2);
-            g_loginPass = mk(L"EDIT", L"", ES_LEFT | ES_PASSWORD | ES_AUTOHSCROLL, 28, 126, 364, 32, IDC_LOGIN_PASS);
+            g_loginPass = mk(L"EDIT", L"", ES_LEFT | ES_PASSWORD | ES_AUTOHSCROLL | WS_BORDER, 28, 126, 364, 32, IDC_LOGIN_PASS);
             g_loginErr = mk(L"STATIC", L"", SS_LEFT, 28, 168, 364, 22, IDC_LOGIN_ERR);
             HWND go = mk(L"BUTTON", L"登录", BS_OWNERDRAW, 28, 198, 364, 40, IDC_LOGIN_GO);
             (void)go;
             return 0;
         }
-        case WM_CTLCOLORSTATIC:
-        case WM_CTLCOLOREDIT: {
+        case WM_CTLCOLORSTATIC: {
             HDC dc = (HDC)w;
             ::SetTextColor(dc, (HWND)l == g_loginErr ? C_DANGER : C_TEXT);
-            ::SetBkColor(dc, (HWND)l == g_loginEmail || (HWND)l == g_loginPass ? C_PANEL2 : C_PANEL);
+            ::SetBkColor(dc, C_PANEL);
             return (LRESULT)g_brPanel;
         }
-        case WM_DRAWITEM: return 0;
+        case WM_CTLCOLOREDIT: {
+            HDC dc = (HDC)w;
+            ::SetTextColor(dc, C_TEXT);
+            ::SetBkColor(dc, C_PANEL2);
+            static HBRUSH br = ::CreateSolidBrush(C_PANEL2);
+            return (LRESULT)br;
+        }
+        case WM_DRAWITEM: drawButton((DRAWITEMSTRUCT*)l); return TRUE;
         case WM_COMMAND: {
             if (LOWORD(w) == IDC_LOGIN_GO) doLoginAsync(h);
             return 0;
@@ -806,9 +812,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             HWND mir = mk(L"BUTTON", L"预览镜像", BS_OWNERDRAW | BS_AUTOCHECKBOX, 380, 148, 120, 28, IDC_MIRROR);
             ::SendMessageW(mir, BM_SETCHECK, g_mirror ? BST_CHECKED : BST_UNCHECKED, 0);
 
-            mk(L"EDIT", L"", ES_LEFT | ES_AUTOHSCROLL | ES_NUMBER, 76, 194, 120, 34, IDC_ROOM);
+            mk(L"EDIT", L"", ES_LEFT | ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER, 76, 194, 120, 34, IDC_ROOM);
             mk(L"BUTTON", L"随机", BS_OWNERDRAW, 204, 194, 64, 34, IDC_RAND);
-            mk(L"EDIT", L"", ES_LEFT | ES_AUTOHSCROLL, 348, 194, 180, 34, IDC_NICK);
+            mk(L"EDIT", L"", ES_LEFT | ES_AUTOHSCROLL | WS_BORDER, 348, 194, 180, 34, IDC_NICK);
 
             mk(L"BUTTON", L"开始直播", BS_OWNERDRAW, 28, 248, 180, 46, IDC_TOGGLE);
             mk(L"BUTTON", L"复制邀请", BS_OWNERDRAW, 220, 248, 140, 46, IDC_COPY);
