@@ -1178,8 +1178,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_APP_PREVIEW: {
             RECT pv = { S(28), S(318), S(900 - 28), S(758) };
             ::InvalidateRect(h, &pv, FALSE);
-            // 悬浮窗预览：节流到 5 fps，别跟着采集刷
-            if (g_overlay.visible()) {
+            // 悬浮窗预览：节流到 5 fps，隐藏时也保持最新一帧
+            {
                 ULONGLONG now = ::GetTickCount64();
                 if (now - g_lastThumbPush > 200) {
                     g_lastThumbPush = now;

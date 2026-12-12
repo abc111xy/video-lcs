@@ -161,6 +161,7 @@ void OverlayWindow::setCollapsed(bool c, bool fromUser) {
     ::SetWindowPos(hwnd_, HWND_TOPMOST, anchor.x, anchor.y, w, h, SWP_NOACTIVATE);
     applyRegion();
     layoutRects();
+    if (!c) thumbDirty_ = true;   // 展开时重画最近一帧
     ::InvalidateRect(hwnd_, nullptr, TRUE);
     if (fromUser) lastMouse_ = ::GetTickCount64();
 }
