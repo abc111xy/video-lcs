@@ -2,7 +2,7 @@
 
 把手机或电脑的画面实时传给任何人：**采集 → 中继 → 播放**。自带账号体系、用户中心、隐私房间与设备音频同步，并提供 H.265 传输与远程控制两项实验性能力。
 
-- **发送端**：Android App（摄像头 / 屏幕+内录音频）、Windows / Linux 桌面端（摄像头或整屏）、网页（仅摄像头）、iOS 工程源码
+- **发送端**：Android App（摄像头 / 屏幕+内录音频）、Windows 原生客户端（C++，摄像头/整屏）、Linux 桌面端（Electron）、网页（仅摄像头）、iOS 工程源码
 - **接收端**：Android App、任意浏览器
 - **中继服务**：Node.js + WebSocket，房间式转发，可单机部署
 - **网页接收端**：打开链接即可观看，支持 H.264 / H.265 解码、全屏与亮/暗主题
@@ -25,7 +25,8 @@
 | 传输优化 | 自适应码率、拥塞闸门、重同步、单房间独享加速 |
 | H.265（实验） | HEVC 硬编硬解，同画质省 30%~50% 带宽；设备不支持时自动回退 H.264 |
 | 远程控制（实验） | 主播授权后，观看端可点击/滑动其屏幕；浮窗确认、单控制者、30 分钟上限、随时收回 |
-| 桌面开播 | Electron：摄像头或整屏采集 → JPEG 帧 → 中继，Windows 免安装 zip / Linux AppImage |
+| 桌面开播（Windows） | C++ 原生 Win32：Media Foundation 摄像头 / GDI 整屏 → 双线性缩放 → WIC JPEG → WinHTTP WebSocket，单文件 320 KB 免安装 |
+| 桌面开播（Linux） | Electron：摄像头或整屏采集 → JPEG 帧 → 中继，AppImage 分发 |
 | 网页开播 | 浏览器 `getUserMedia` 采集摄像头，无需安装；设备切换、镜像、画质帧率可调 |
 | 下载分发 | `/api/download/ticket` 签发 HMAC 票据；`/dl/:platform?t=` 校验后回源，过期/超次/跨平台一律拒绝 |
 | 平台访问码 | `https://spl.app.workbuddy.host/?sharecode=QCSF2IFMSA`；裸域名会被网关拦成「链接不完整」，WebSocket 与接口同理 |
@@ -93,7 +94,8 @@ streamcast-android/       Android 客户端（Kotlin）
   UserCenterActivity.kt   用户中心（头像/昵称/主题/注销）
   ThemeUtil.kt            暗色 / 亮色 / 跟随系统
 
-streamcast-desktop/       Windows / Linux 桌面端（Electron）
+streamcast-win-native/    Windows 原生客户端（C++ / Win32 / MSVC 或 MinGW）
+streamcast-desktop/       Linux 桌面端（Electron）
   main.js                 窗口、摄像头与屏幕共享权限、单实例
   app/index.html          采集、JPEG 编码、推流、界面
 
@@ -185,7 +187,22 @@ echo "sdk.dir=/path/to/android-sdk" > local.properties
 接收端（`ReceiverActivity`）的输入框同时接受「6 位分享码」与「房间号」：含字母按分享码走，
 纯数字按房间号走，旧用法不受影响。
 
-### 桌面端（Windows / Linux）
+### Windows 原生客户端（C++）
+
+`streamcast-win-native/` 是一份不依赖运行时的 Win32 工程，交叉编译即可产出单文件 exe：
+
+```bash
+sudo apt install g++-mingw-w64-x86-64
+./streamcast-win-native/build.sh          # 产物 build/StreamCast.exe
+```
+
+- 采集：Media Foundation Source Reader（RGB32）+ GDI `BitBlt` 整屏
+- 缩放：自写双线性（contain，补黑边），与网页端 `fitMedia` 行为一致
+- 编码：WIC JPEG，质量滑杆 30–90
+- 传输：WinHTTP WebSocket（`wss://…/ws?sharecode=…`），二进制帧裸 JPEG
+- 界面：纯 Win32 控件 + 自绘深色主题，无 Electron、无 WebView、无外部 DLL
+
+### Linux 桌面端（Electron）
 
 ```bash
 cd streamcast-desktop
