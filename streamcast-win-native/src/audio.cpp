@@ -188,12 +188,12 @@ bool AudioCapture::start(WsClient* ws, FrameSender* sender, int bitrateKbps) {
     running_ = true;
     th_ = std::thread(&AudioCapture::run, this);
 
-    // 等初始化结果（最多 2 秒），让界面能立刻给出"有声音/没声音"的反馈
-    for (int i = 0; i < 40 && running_; ++i) {
+    // 只等一小会儿：音频初始化失败由 active() 反映到界面，不能拖慢视频开播
+    for (int i = 0; i < 4 && running_; ++i) {
         if (capture_ && aac_.ok()) return true;
         ::Sleep(50);
     }
-    return capture_ != nullptr && running_;
+    return running_;
 }
 
 void AudioCapture::stop() {

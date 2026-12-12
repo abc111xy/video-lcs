@@ -1139,9 +1139,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 const wchar_t* audioTag = L"";
                 if (s->audioOn && !s->audio.active()) audioTag = L" · 无系统声音";
                 else if (s->audioOn) audioTag = L" · 有声";
-                swprintf_s(buf, L"%s · %d 人观看 · %d fps · %.1f Mbps%s%s",
+                // 实际帧率长期低于设定值，说明编码或采集跟不上
+                const wchar_t* loadTag =
+                    (fps > 0 && fps * 10 < s->fps * 7) ? L" · 编码吃力，可降分辨率" : L"";
+                swprintf_s(buf, L"%s · %d 人观看 · %d fps · %.1f Mbps%s%s%s",
                            s->enc.codecLabel(), s->viewers.load(), fps, mbps,
-                           s->degraded ? L" · 已降码率" : L"", audioTag);
+                           s->degraded ? L" · 已降码率" : L"", audioTag, loadTag);
                 setStatus(buf, C_GREEN);
             } else {
                 swprintf_s(buf, L"重连中… · %s · %d fps", s->enc.codecLabel(), fps);

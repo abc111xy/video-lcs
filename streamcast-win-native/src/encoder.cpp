@@ -626,5 +626,5 @@ void VideoEncoder::forceKeyframe() {
 
 const wchar_t* VideoEncoder::codecLabel() const {
     if (!mft_) return L"JPEG";
-    return hardware_ ? L"H.264 硬编" : L"H.264 软编";
+    return hardware_ ? L"H.264 硬编" : L"H.264";
 }
