@@ -2,6 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self' file: data: blob:; connect-src * ws: wss: http: https:; img-src 'self' file: data: blob:; media-src 'self' file: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
 <title>StreamCast</title>
 <style>
   :root {
@@ -15,7 +17,7 @@
   html, body { height: 100%; margin: 0; }
   body {
     background: var(--bg); color: var(--text); display: flex; flex-direction: column;
-    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased; user-select: none;
   }
   header {
@@ -25,19 +27,20 @@
   .logo { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; }
   .logo i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
   .logo i.on { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .logo i.warn { background: #d29922; box-shadow: 0 0 10px #d29922; }
   .status { font-size: 12px; color: var(--muted); }
   .spacer { flex: 1; }
   .who { font-size: 12px; color: var(--muted); }
   button.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 12.5px; cursor: pointer; padding: 4px 6px; }
 
   main {
-    flex: 1; display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 14px;
+    flex: 1; display: grid; grid-template-columns: minmax(0,1fr) 306px; gap: 14px;
     padding: 14px 16px 16px; min-height: 0;
   }
   .stage {
     position: relative; background: #05070c; border: 1px solid var(--line); border-radius: 12px;
     display: flex; align-items: center; justify-content: center; overflow: hidden;
-    aspect-ratio: 16/9; align-self: start; width: 100%; max-height: 100%;
+    aspect-ratio: 16/9; align-self: start; width: 100%; height: auto; min-height: 0;
   }
   .stage video { width: 100%; height: 100%; object-fit: contain; display: none; }
   .stage.live video { display: block; }
@@ -61,31 +64,39 @@
   .overlay-stats b { color: #e6edf6; font-weight: 600; font-variant-numeric: tabular-nums; }
 
   aside { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
-  .box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
-  .box h2 { font-size: 11.5px; color: var(--muted); font-weight: 600; letter-spacing: .8px; margin: 0 0 10px; }
+  .box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  .box h2 { font-size: 11.5px; color: var(--muted); font-weight: 600; letter-spacing: .8px; margin: 0 0 8px; }
   .seg { display: flex; gap: 6px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 3px; }
   .seg button {
     flex: 1; border: 0; border-radius: 7px; padding: 7px 6px; font: inherit; font-size: 12.5px;
     background: transparent; color: var(--muted); cursor: pointer;
   }
   .seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.18); }
-  .field { margin-top: 10px; }
+  .seg button:disabled { opacity: .45; cursor: default; }
+  .field { margin-top: 8px; }
   .field:first-of-type { margin-top: 0; }
   .field label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 5px; }
   .field input, .field select {
     width: 100%; font: inherit; font-size: 13px; padding: 8px 10px; border-radius: 8px;
     border: 1px solid var(--line); background: transparent; color: var(--text); outline: none;
   }
+  .field select { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 15px) 17px, calc(100% - 10px) 17px; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 28px; }
   .field input:focus, .field select:focus { border-color: var(--accent); }
   .field input[type=range] { padding: 0; accent-color: var(--accent); }
   .row { display: flex; gap: 6px; }
+  .row select { font-size: 12px; padding: 8px 5px; background-position: calc(100% - 9px) 17px, calc(100% - 4px) 17px; padding-right: 16px; }
   .row > * { flex: 1; min-width: 0; }
   .row .mini {
     flex: 0 0 auto; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
     background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer;
   }
+  .row .mini:hover { border-color: var(--accent); color: var(--text); }
   .check { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
+  .field label.check { display: flex; margin-bottom: 0; }
   .check input { accent-color: var(--accent); }
+  .src-thumb { display: none; margin-top: 8px; border-radius: 7px; overflow: hidden; border: 1px solid var(--line); background: #05070c; }
+  .src-thumb.on { display: block; }
+  .src-thumb img { width: 100%; max-height: 76px; object-fit: cover; display: block; }
   .go {
     width: 100%; padding: 11px; border-radius: 9px; border: 1px solid var(--accent);
     background: var(--accent); color: #fff; font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer;
@@ -98,7 +109,6 @@
   .tip.err { color: var(--err); }
   .tip.ok { color: var(--ok); }
 
-  /* 分享码：平台拦链接时的替代传播方式 */
   .share {
     display: none; margin-bottom: 12px; padding: 12px 10px 10px; border-radius: 10px;
     border: 1px solid rgba(59,130,246,.38); background: rgba(59,130,246,.09); text-align: center;
@@ -119,7 +129,6 @@
   .adv { margin-top: 10px; }
   .adv summary { font-size: 11.5px; color: var(--muted); cursor: pointer; }
 
-  /* 登录遮罩 */
   .mask {
     position: fixed; inset: 0; background: rgba(4,7,12,.7); backdrop-filter: blur(3px);
     display: none; align-items: center; justify-content: center; z-index: 40;
@@ -140,6 +149,7 @@
   <span class="status" id="status">未开播</span>
   <span class="spacer"></span>
   <span class="who" id="who"></span>
+  <button class="link" id="overlayBtn" title="F10">悬浮窗</button>
   <button class="link" id="authBtn">登录</button>
 </header>
 
@@ -162,7 +172,7 @@
   </div>
 
   <aside>
-    <div class="box">
+    <div class="box" id="srcBox">
       <h2>采集源</h2>
       <div class="seg" id="srcSeg">
         <button data-src="camera" class="on">摄像头</button>
@@ -174,13 +184,23 @@
         <select id="device"><option value="">默认摄像头</option></select>
       </div>
 
+      <div class="field" id="screenField" style="display:none">
+        <label for="screenSrc">屏幕 / 窗口</label>
+        <div class="row">
+          <select id="screenSrc"><option value="">主屏幕</option></select>
+          <button class="mini" id="reloadSrc" title="重新扫描">刷新</button>
+        </div>
+        <div class="src-thumb" id="srcThumb"><img id="srcThumbImg" alt="" /></div>
+      </div>
+
       <div class="field">
-        <label>画面与帧率</label>
+        <label>画面 / 帧率 / 编码</label>
         <div class="row">
           <select id="res">
-            <option value="640x480">640 × 480</option>
-            <option value="1280x720" selected>1280 × 720</option>
-            <option value="1920x1080">1920 × 1080</option>
+            <option value="640x480">480p</option>
+            <option value="1280x720" selected>720p</option>
+            <option value="1920x1080">1080p</option>
+            <option value="2560x1440">1440p</option>
           </select>
           <select id="fps">
             <option value="10">10 fps</option>
@@ -188,12 +208,22 @@
             <option value="24">24 fps</option>
             <option value="30">30 fps</option>
           </select>
+          <select id="codec">
+            <option value="auto" selected>自动</option>
+            <option value="h264">H.264</option>
+            <option value="jpeg">JPEG</option>
+          </select>
         </div>
       </div>
 
-      <div class="field">
-        <label for="quality">画质 <span id="qVal" style="color:var(--text)">65</span></label>
+      <div class="field" id="qualityField">
+        <label for="quality">JPEG 画质 <span id="qVal" style="color:var(--text)">65</span></label>
         <input id="quality" type="range" min="35" max="88" step="1" value="65" />
+      </div>
+
+      <div class="field">
+        <label class="check" for="audioChk"><input type="checkbox" id="audioChk" /> 共享系统声音</label>
+        <div class="tip" id="audioTip">从默认输出设备抓取，观众可听到电脑播放的声音。</div>
       </div>
     </div>
 
@@ -208,14 +238,14 @@
         </div>
       </div>
       <h2>直播</h2>
-      <div class="field">
+      <div class="field" id="roomField">
         <label for="room">房间号</label>
         <div class="row">
           <input id="room" type="text" maxlength="12" inputmode="numeric" />
           <button class="mini" id="rand">随机</button>
         </div>
       </div>
-      <div class="field">
+      <div class="field" id="nickField">
         <label for="nick">昵称（选填）</label>
         <input id="nick" type="text" maxlength="20" placeholder="显示在观看端" />
       </div>
@@ -252,24 +282,42 @@
 
 <script>
 (function () {
+  'use strict';
   var $ = function (id) { return document.getElementById(id); };
+  var D = window.desktop || null;
   var TOKEN_KEY = 'spl_token';
   var SERVER_KEY = 'spl_server';
-  /** 平台部署域名与访问码：裸域名会被网关拦成「链接不完整」 */
   var SITE_HOST = 'spl.app.workbuddy.host';
   var SITE_CODE = 'QCSF2IFMSA';
   var DEFAULT_SERVER = 'https://' + SITE_HOST;
 
-  /** 统一给请求补上平台访问码（已带则不重复） */
   function withCode(u) {
     if (!SITE_CODE || u.indexOf('sharecode=') >= 0) return u;
     return u + (u.indexOf('?') >= 0 ? '&' : '?') + 'sharecode=' + SITE_CODE;
   }
 
+  // ---------------------------------------------------------------- 状态
   var source = 'camera';
-  var stream = null, ws = null, running = false, timer = null, statTimer = null;
-  var canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
-  var frames = 0, bytes = 0, fpsCount = 0, fpsTick = 0, busy = false, startedAt = 0;
+  var stream = null, ws = null, running = false;
+  var statTimer = null, adaptTimer = null, thumbTimer = null;
+  var video = $('preview');
+  var jpegCanvas = document.createElement('canvas');
+  var jpegCtx = jpegCanvas.getContext('2d', { alpha: false });
+  var scaleCanvas = null, scaleCtx = null;
+  var thumbCanvas = document.createElement('canvas');
+  thumbCanvas.width = 320; thumbCanvas.height = 180;
+  var thumbCtx = thumbCanvas.getContext('2d', { alpha: false });
+
+  var frames = 0, bytes = 0, audioBytes = 0, fpsCount = 0, fpsTick = 0, startedAt = 0;
+  var viewers = 0, audioOn = false, audioReady = false;
+  var activeCodec = '';           // 'h264' | 'jpeg'
+  var targetFps = 15, targetW = 1280, targetH = 720;
+  var curKbps = 1200, maxKbps = 4000, calm = 0, lastAdapt = 0;
+  var keyEvery = 30, frameIndex = 0, lastEncAt = 0, busy = false;
+  var needResendMeta = false, intentionalClose = false;
+  var reconnecting = false;
+  var lastThumbAt = 0;
+  var sendDropped = 0;
 
   function token() { return localStorage.getItem(TOKEN_KEY) || ''; }
   function server() { return (localStorage.getItem(SERVER_KEY) || DEFAULT_SERVER).replace(/\/+$/, ''); }
@@ -277,8 +325,626 @@
   function randRoom() { return String(Math.floor(1000 + Math.random() * 9000)); }
   function setTip(t, k) { var el = $('tip'); el.className = 'tip' + (k ? ' ' + k : ''); el.textContent = t; }
   function setStatus(t, live) { $('status').textContent = t; $('dot').className = live ? 'on' : ''; }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
-  // ---------------- 初始化 ----------------
+  // ---------------------------------------------------------------- 编码器
+  /** 从 avcC（AVCDecoderConfigurationRecord）拆出 SPS/PPS 与 NAL 长度位宽 */
+  function parseAvcC(d) {
+    var lengthSize = (d[4] & 0x03) + 1;
+    var p = 5, sps = [], pps = [];
+    var n = d[p++] & 0x1f;
+    for (var i = 0; i < n; i++) {
+      var l = (d[p] << 8) | d[p + 1]; p += 2;
+      sps.push(d.subarray(p, p + l)); p += l;
+    }
+    var m = d[p++];
+    for (var j = 0; j < m; j++) {
+      var l2 = (d[p] << 8) | d[p + 1]; p += 2;
+      pps.push(d.subarray(p, p + l2)); p += l2;
+    }
+    return { lengthSize: lengthSize, sps: sps, pps: pps };
+  }
+
+  /** SPS/PPS → Annex-B 参数集 */
+  function buildCsd(sps, pps) {
+    var parts = [], total = 0;
+    var start = [0, 0, 0, 1];
+    sps.concat(pps).forEach(function (n) { total += 4 + n.length; parts.push(n); });
+    var out = new Uint8Array(total), o = 0;
+    for (var i = 0; i < parts.length; i++) {
+      out.set(start, o); o += 4;
+      out.set(parts[i], o); o += parts[i].length;
+    }
+    return out;
+  }
+
+  /** AVCC（4/2 字节长度前缀）→ Annex-B */
+  function avccToAnnexB(buf, lengthSize) {
+    var out = [], i = 0, total = 0, len = 0, k;
+    while (i + lengthSize <= buf.length) {
+      len = 0;
+      for (k = 0; k < lengthSize; k++) len = (len << 8) | buf[i + k];
+      i += lengthSize;
+      if (len <= 0 || i + len > buf.length) break;
+      out.push(len);
+      total += 4 + len;
+      i += len;
+    }
+    var res = new Uint8Array(total), o = 0, p = lengthSize;
+    for (var j = 0; j < out.length; j++) {
+      var l = out[j];
+      res[o] = 0; res[o + 1] = 0; res[o + 2] = 0; res[o + 3] = 1; o += 4;
+      res.set(buf.subarray(p, p + l), o); o += l;
+      p += lengthSize + l;
+    }
+    return res;
+  }
+
+  var H = {
+    enc: null, w: 0, h: 0, fps: 15, lengthSize: 4, csd: null, codecStr: '', open: false,
+
+    supported: async function (w, h, fps, kbps) {
+      if (typeof VideoEncoder === 'undefined') return false;
+      var cfg = this.config(w, h, fps, kbps);
+      try {
+        var r = await VideoEncoder.isConfigSupported(cfg);
+        return !!(r && r.supported);
+      } catch (e) { return false; }
+    },
+
+    config: function (w, h, fps, kbps) {
+      // 按像素数挑 AVC level，避免高分辨率被判「超出 level 上限」
+      var px = w * h;
+      var codec;
+      if (px <= 1280 * 720) codec = 'avc1.4D401F';        // Main 3.1
+      else if (px <= 1920 * 1080) codec = 'avc1.640028';  // High 4.0
+      else if (px <= 2560 * 1440) codec = 'avc1.640032';  // High 5.0
+      else codec = 'avc1.640034';                         // High 5.2
+      this.codecStr = codec;
+      return {
+        codec: codec, width: w, height: h, bitrate: Math.round(kbps * 1000),
+        framerate: fps, latencyMode: 'realtime', avc: { format: 'avc' },
+      };
+    },
+
+    start: async function (w, h, fps, kbps) {
+      this.close();
+      var self = this;
+      this.w = w; this.h = h; this.fps = fps; this.csd = null; this.lengthSize = 4;
+      var cfg = this.config(w, h, fps, kbps);
+      this.enc = new VideoEncoder({
+        output: function (chunk, meta) { self.onChunk(chunk, meta); },
+        error: function (e) { console.warn('encoder error', e); },
+      });
+      this.enc.configure(cfg);
+      this.open = true;
+    },
+
+    onChunk: function (chunk, meta) {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description) {
+        var d = new Uint8Array(meta.decoderConfig.description);
+        var p = parseAvcC(d);
+        this.lengthSize = p.lengthSize;
+        var csd = buildCsd(p.sps, p.pps);
+        if (!this.csd || this.csd.length !== csd.length || this.csd.some(function (v, i) { return v !== csd[i]; })) {
+          this.csd = csd;
+          sendConfig();
+        }
+      }
+      if (!running || !ws || ws.readyState !== 1) return;
+      var raw = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(raw);
+      var au = avccToAnnexB(raw, this.lengthSize);
+      if (!au.length) return;
+      var out = new Uint8Array(au.length + 1);
+      out[0] = 3; out.set(au, 1);
+      sendVideo(out, chunk.type === 'key');
+    },
+
+    setBitrate: function (kbps) {
+      if (!this.open || !this.enc) return;
+      try {
+        var cfg = this.config(this.w, this.h, this.fps, kbps);
+        cfg.bitrate = Math.round(kbps * 1000);
+        this.enc.configure(cfg);
+      } catch (e) { /* 重配失败沿用旧码率 */ }
+    },
+
+    close: function () {
+      if (this.enc) { try { this.enc.close(); } catch (e) {} }
+      this.enc = null; this.open = false; this.csd = null;
+    },
+  };
+
+  // ---------------------------------------------------------------- 发送
+  var HIGH_WATER = 320 * 1024;   // 发送积压超过则丢非关键帧
+  var LOW_WATER = 96 * 1024;
+
+  function sendVideo(u8, key) {
+    if (!ws || ws.readyState !== 1) return;
+    if (ws.bufferedAmount > HIGH_WATER && !key) { sendDropped++; return; }
+    ws.send(u8);
+    frames++; bytes += u8.byteLength; fpsCount++;
+  }
+
+  function sendConfig() {
+    if (!H.csd) return;
+    if (!ws || ws.readyState !== 1) { needResendMeta = true; return; }
+    var out = new Uint8Array(5 + H.csd.length);
+    out[0] = 4;
+    out[1] = (H.w >> 8) & 0xff; out[2] = H.w & 0xff;
+    out[3] = (H.h >> 8) & 0xff; out[4] = H.h & 0xff;
+    out.set(H.csd, 5);
+    ws.send(out);
+  }
+
+  function sendMeta() {
+    if (!ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({
+      type: 'meta', width: targetW, height: targetH, fps: targetFps,
+      quality: parseInt($('quality').value, 10), codec: activeCodec || 'jpeg',
+    }));
+    needResendMeta = false;
+  }
+
+  // ---------------------------------------------------------------- 采集
+  function pickConstraints() {
+    var res = $('res').value.split('x');
+    targetW = parseInt(res[0], 10); targetH = parseInt(res[1], 10);
+    targetFps = parseInt($('fps').value, 10) || 15;
+    var videoC = {
+      width: { ideal: targetW }, height: { ideal: targetH },
+      frameRate: { ideal: targetFps, max: targetFps },
+    };
+    if (source === 'screen') {
+      videoC.cursor = 'motion';
+    } else if ($('device').value) {
+      videoC.deviceId = { exact: $('device').value };
+    }
+    return { audio: false, video: videoC };
+  }
+
+  async function openSource() {
+    var c = pickConstraints();
+    stream = source === 'screen'
+      ? await navigator.mediaDevices.getDisplayMedia(c)
+      : await navigator.mediaDevices.getUserMedia(c);
+    video.srcObject = stream;
+    await video.play().catch(function () {});
+    await waitVideo();
+    $('stage').classList.add('live');
+    stream.getVideoTracks().forEach(function (t) {
+      t.onended = function () { if (running) { setTip('采集已停止，直播结束', 'err'); stop('ended'); } };
+    });
+    if (source === 'camera') listDevices();
+  }
+
+  function waitVideo() {
+    return new Promise(function (resolve) {
+      if (video.videoWidth) return resolve();
+      var t = 0;
+      var iv = setInterval(function () {
+        t += 50;
+        if (video.videoWidth || t > 4000) { clearInterval(iv); resolve(); }
+      }, 50);
+    });
+  }
+
+  function closeSource() {
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+    stream = null;
+    video.srcObject = null;
+    $('stage').classList.remove('live');
+  }
+
+  async function listDevices() {
+    try {
+      var list = await navigator.mediaDevices.enumerateDevices();
+      var cams = list.filter(function (d) { return d.kind === 'videoinput'; });
+      $('device').innerHTML = '<option value="">默认摄像头</option>' + cams.map(function (c, i) {
+        return '<option value="' + c.deviceId + '">' + (c.label || ('摄像头 ' + (i + 1))) + '</option>';
+      }).join('');
+    } catch (e) { /* ignore */ }
+  }
+
+  async function listSources() {
+    if (!D || !D.listSources) return;
+    try {
+      var list = await D.listSources();
+      var sel = $('screenSrc');
+      var keep = sel.value;
+      sel.innerHTML = list.map(function (s) {
+        var label = (s.kind === 'screen' ? '屏幕：' : '窗口：') + s.name;
+        return '<option value="' + s.id + '">' + label.replace(/</g, '&lt;') + '</option>';
+      }).join('') || '<option value="">主屏幕</option>';
+      if (keep) sel.value = keep;
+      updateSourceThumb(list);
+    } catch (e) { /* ignore */ }
+  }
+
+  function updateSourceThumb(list) {
+    var id = $('screenSrc').value;
+    var hit = (list || []).filter(function (s) { return s.id === id; })[0];
+    if (hit && hit.thumb) {
+      $('srcThumbImg').src = hit.thumb;
+      $('srcThumb').classList.add('on');
+    } else {
+      $('srcThumb').classList.remove('on');
+    }
+  }
+
+  // ---------------------------------------------------------------- 连接
+  function connect(room) {
+    return new Promise(function (resolve, reject) {
+      ws = new WebSocket(wsUrl());
+      ws.binaryType = 'arraybuffer';
+      var settled = false;
+
+      ws.onopen = function () {
+        ws.send(JSON.stringify({
+          type: 'join', room: room, role: 'sender',
+          name: $('nick').value.trim() || '桌面主播',
+          title: $('nick').value.trim() || '',
+          token: token(),
+        }));
+      };
+      ws.onmessage = function (ev) {
+        if (typeof ev.data !== 'string') return;
+        var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (m.type === 'joined') {
+          settled = true;
+          viewers = m.receivers || 0;
+          $('sViewers').textContent = viewers;
+          resolve(m);
+        } else if (m.type === 'error') {
+          if (!settled) { settled = true; reject(new Error(m.message || '加入房间失败')); }
+          else setTip(m.message, 'err');
+        } else if (m.type === 'stats') {
+          viewers = m.receivers || 0;
+          $('sViewers').textContent = viewers;
+        } else if (m.type === 'peer-joined' && m.role === 'receiver') {
+          // 新观众进来：补发元信息与参数集，并给一个关键帧，避免他等到下一次 IDR
+          if (running) {
+            sendMeta();
+            if (activeCodec === 'h264' && H.csd) sendConfig();
+            requestKeyframe();
+          }
+        }
+      };
+      ws.onclose = function () {
+        if (!settled) { settled = true; reject(new Error('无法连接服务器，请检查网络或服务器地址')); return; }
+        if (intentionalClose) return;
+        if (running && !reconnecting) scheduleReconnect();
+      };
+      ws.onerror = function () { /* onclose 统一处理 */ };
+    });
+  }
+
+  async function scheduleReconnect() {
+    if (reconnecting || !running) return;
+    reconnecting = true;
+    setStatus('连接断开，正在重连', false);
+    $('dot').className = 'warn';
+    for (var i = 1; i <= 5 && running; i++) {
+      setTip('与服务器断开，正在重连 ' + i + '/5 …');
+      await sleep(600 + i * 700);
+      if (!running) break;
+      try {
+        await connect($('room').value.trim());
+        reconnecting = false;
+        setStatus('直播中 · 已重连', true);
+        setTip('已重新连上服务器', 'ok');
+        sendMeta();
+        if (activeCodec === 'h264') {
+          sendConfig();
+          requestKeyframe();
+        }
+        return;
+      } catch (e) { /* 继续重试 */ }
+    }
+    reconnecting = false;
+    if (running) {
+      setTip('重连失败，直播已停止', 'err');
+      stop('disconnected');
+    }
+  }
+
+  function requestKeyframe() { frameIndex = keyEvery - 1; }
+
+  // ---------------------------------------------------------------- 采集循环
+  function encodeOnce(now) {
+    if (!running || busy) return;
+    if (!video.videoWidth) return;
+
+    var vw = video.videoWidth, vh = video.videoHeight;
+    if (vw !== targetW || vh !== targetH) {
+      // 采集源实际尺寸与目标不符：等比裁切到目标尺寸
+      if (!scaleCanvas) { scaleCanvas = document.createElement('canvas'); scaleCtx = scaleCanvas.getContext('2d', { alpha: false }); }
+      if (scaleCanvas.width !== targetW || scaleCanvas.height !== targetH) {
+        scaleCanvas.width = targetW; scaleCanvas.height = targetH;
+      }
+      drawCover(scaleCtx, video, vw, vh, targetW, targetH);
+    }
+
+    if (activeCodec === 'h264' && H.open) {
+      if (H.enc.encodeQueueSize > 3) return;      // 编码器积压，直接丢这一帧
+      var src = (vw === targetW && vh === targetH) ? video : scaleCanvas;
+      var ts = Math.round(now * 1000);
+      var vf;
+      try { vf = new VideoFrame(src, { timestamp: ts }); } catch (e) { return; }
+      var key = (frameIndex % keyEvery === 0);
+      try { H.enc.encode(vf, { keyFrame: key }); } catch (e) { /* ignore */ }
+      vf.close();
+      frameIndex++;
+      return;
+    }
+
+    // JPEG
+    if (busy) return;
+    if (ws && ws.readyState === 1 && ws.bufferedAmount > HIGH_WATER) return;
+    busy = true;
+    jpegCtx.drawImage(video, 0, 0, jpegCanvas.width, jpegCanvas.height);
+    jpegCanvas.toBlob(function (blob) {
+      busy = false;
+      if (!blob || !running || !ws || ws.readyState !== 1) return;
+      blob.arrayBuffer().then(function (buf) {
+        if (!running || !ws || ws.readyState !== 1) return;
+        ws.send(buf);
+        frames++; bytes += buf.byteLength; fpsCount++;
+      }).catch(function () {});
+    }, 'image/jpeg', parseInt($('quality').value, 10) / 100);
+  }
+
+  function drawCover(ctx, src, sw, sh, dw, dh) {
+    var sAR = sw / sh, dAR = dw / dh, cw, ch, cx, cy;
+    if (sAR > dAR) { ch = sh; cw = sh * dAR; cx = (sw - cw) / 2; cy = 0; }
+    else { cw = sw; ch = sw / dAR; cx = 0; cy = (sh - ch) / 2; }
+    ctx.drawImage(src, cx, cy, cw, ch, 0, 0, dw, dh);
+  }
+
+  // 用视频自身帧回调驱动，避免重复编码同一帧
+  function loop() {
+    if (!running) return;
+    var useRvfc = typeof video.requestVideoFrameCallback === 'function';
+    if (useRvfc) {
+      video.requestVideoFrameCallback(function (now) {
+        if (!running) return;
+        var gap = 1000 / targetFps;
+        if (now - lastEncAt >= gap * 0.85) { lastEncAt = now; encodeOnce(now); }
+        loop();
+      });
+    } else {
+      setTimeout(function () {
+        if (!running) return;
+        encodeOnce(performance.now());
+        loop();
+      }, Math.max(30, Math.round(1000 / targetFps)));
+    }
+  }
+
+  function pushThumb(now) {
+    if (!D || !D.overlay) return;
+    if (now - lastThumbAt < 200) return;         // 5 fps 足够
+    lastThumbAt = now;
+    if (!video.videoWidth) return;
+    drawCover(thumbCtx, video, video.videoWidth, video.videoHeight, 320, 180);
+    try { D.overlay.sendThumb(thumbCanvas.toDataURL('image/jpeg', 0.62)); } catch (e) { /* ignore */ }
+  }
+
+  // ---------------------------------------------------------------- 码率自适应
+  function estimateKbps(w, h, fps) {
+    var k = Math.round((w * h * fps * 0.075) / 1000);
+    return Math.max(800, Math.min(8000, k));
+  }
+
+  function adapt() {
+    if (!running || activeCodec !== 'h264' || !ws || ws.readyState !== 1) return;
+    var now = Date.now();
+    var buffered = ws.bufferedAmount;
+    if (buffered > 384 * 1024) {
+      if (now - lastAdapt > 1500) {
+        curKbps = Math.max(600, Math.round(curKbps * 0.75));
+        H.setBitrate(curKbps);
+        lastAdapt = now; calm = 0;
+      }
+      if (buffered > 640 * 1024) requestKeyframe();
+    } else if (buffered < 64 * 1024) {
+      calm++;
+      if (calm >= 6 && now - lastAdapt > 3000) {
+        curKbps = Math.min(maxKbps, Math.round(curKbps * 1.15));
+        H.setBitrate(curKbps);
+        lastAdapt = now; calm = 0;
+      }
+    } else {
+      calm = 0;
+    }
+  }
+
+  // ---------------------------------------------------------------- 启动 / 停止
+  async function startEncoder() {
+    var mode = $('codec').value;
+    var kbps = estimateKbps(targetW, targetH, targetFps);
+    curKbps = kbps; maxKbps = Math.min(8000, Math.round(kbps * 1.8));
+    keyEvery = Math.max(15, targetFps * 2);
+
+    var wantH264 = mode !== 'jpeg';
+    if (wantH264) {
+      var ok = await H.supported(targetW, targetH, targetFps, kbps);
+      if (ok) {
+        try {
+          await H.start(targetW, targetH, targetFps, kbps);
+          activeCodec = 'h264';
+          return;
+        } catch (e) { /* 回退 JPEG */ }
+      }
+      if (mode === 'h264') throw new Error('当前系统不支持 H.264 编码，请改用 JPEG 或「自动」');
+    }
+    activeCodec = 'jpeg';
+    jpegCanvas.width = targetW; jpegCanvas.height = targetH;
+    if (targetW >= 1920) $('quality').value = Math.min(parseInt($('quality').value, 10), 72);
+    $('qVal').textContent = $('quality').value;
+  }
+
+  async function start() {
+    if (running) return;
+    if (!token()) { $('mask').classList.add('on'); return; }
+    var room = $('room').value.trim();
+    if (!/^\d{4,12}$/.test(room)) { setTip('房间号请使用 4-12 位数字', 'err'); return; }
+
+    $('toggle').disabled = true;
+    setTip(source === 'screen' ? '正在请求屏幕共享…' : '正在打开摄像头…');
+    try {
+      await openSource();
+    } catch (e) {
+      $('toggle').disabled = false;
+      var m = e && e.name === 'NotAllowedError' ? '权限被拒绝，请允许后重试' : (e.message || '采集失败');
+      setTip(m, 'err');
+      return;
+    }
+
+    setTip('正在准备编码…');
+    try {
+      await startEncoder();
+    } catch (e) {
+      closeSource(); $('toggle').disabled = false; setTip(e.message, 'err'); return;
+    }
+
+    if (audioOn) {
+      var ar = await D.audio.start();
+      if (!ar || !ar.ok) { setTip('视频已就绪，但系统声音不可用：' + (ar && ar.error || '未知错误'), 'err'); audioOn = false; $('audioChk').checked = false; }
+      else audioReady = true;
+    }
+
+    setTip('正在连接服务器…');
+    var joined;
+    intentionalClose = false;
+    try {
+      joined = await connect(room);
+    } catch (e) {
+      H.close(); closeSource(); $('toggle').disabled = false;
+      if (audioReady) { D.audio.stop(); audioReady = false; }
+      setTip(e.message, 'err'); return;
+    }
+
+    running = true; startedAt = Date.now();
+    frames = 0; bytes = 0; audioBytes = 0; fpsCount = 0; fpsTick = Date.now();
+    frameIndex = 0; sendDropped = 0;
+    $('toggle').disabled = false;
+    $('toggle').textContent = '结束直播';
+    $('toggle').classList.add('stop');
+    $('room').disabled = true;
+    $('srcSeg').querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+    $('srcBox').style.display = 'none';
+    $('roomField').style.display = 'none';
+    $('nickField').style.display = 'none';
+    showShare(joined && joined.code);
+    setTip('已开播 · 分享码 ' + SITE_CODE + ' / 房间号 ' + room, 'ok');
+
+    sendMeta();
+    sendConfig();
+    loop();
+    if (D && D.overlay) {
+      D.overlay.sendState(overlayState());
+      setTimeout(function () { if (D.overlay.toggle) D.overlay.toggle(true); }, 250);
+    }
+
+    statTimer = setInterval(tick, 1000);
+    adaptTimer = setInterval(adapt, 1000);
+    thumbTimer = setInterval(function () { pushThumb(performance.now()); }, 200);
+  }
+
+  function tick() {
+    if (!running) return;
+    var now = Date.now(), dt = (now - fpsTick) / 1000;
+    if (dt >= 1) {
+      var fpsNow = Math.round(fpsCount / dt);
+      var kbpsNow = Math.round((bytes + audioBytes) * 8 / dt / 1000);
+      $('sFps').textContent = fpsNow;
+      $('sKbps').textContent = kbpsNow;
+      fpsCount = 0; bytes = 0; audioBytes = 0; fpsTick = now;
+
+      var label = (activeCodec === 'h264' ? 'H.264' : 'JPEG');
+      var audioTxt = audioReady ? (audioOn ? '有声' : '无系统声音') : '无系统声音';
+      var sec = Math.floor((now - startedAt) / 1000);
+      var mm = String(Math.floor(sec / 60)).padStart(2, '0'), ss = String(sec % 60).padStart(2, '0');
+      setStatus(label + ' · ' + viewers + ' 人观看 · ' + fpsNow + ' fps · ' + (kbpsNow / 1000).toFixed(1) + ' Mbps · ' + audioTxt + ' · ' + mm + ':' + ss, true);
+
+      if (D) {
+        D.overlay.sendState(overlayState(fpsNow, kbpsNow));
+        D.setTrayTip('StreamCast · ' + label + ' · ' + viewers + ' 人 · ' + (kbpsNow / 1000).toFixed(1) + ' Mbps');
+      }
+    }
+  }
+
+  function overlayState(fpsNow, kbpsNow) {
+    return {
+      live: running,
+      viewers: viewers,
+      fps: fpsNow || 0,
+      mbps: ((kbpsNow || 0) / 1000).toFixed(1),
+      codec: activeCodec === 'h264' ? 'H.264' : 'JPEG',
+      room: $('room').value.trim(),
+      startedAt: startedAt,
+    };
+  }
+
+  function stop(reason) {
+    if (!running && !ws && !stream) return;
+    running = false;
+    if (statTimer) { clearInterval(statTimer); statTimer = null; }
+    if (adaptTimer) { clearInterval(adaptTimer); adaptTimer = null; }
+    if (thumbTimer) { clearInterval(thumbTimer); thumbTimer = null; }
+    intentionalClose = true;
+    if (ws && ws.readyState === 1) { try { ws.close(); } catch (e) { /* ignore */ } }
+    ws = null;
+    H.close();
+    if (audioReady && D) { D.audio.stop(); audioReady = false; }
+    closeSource();
+    $('toggle').textContent = '开始直播';
+    $('toggle').classList.remove('stop');
+    $('toggle').disabled = false;
+    $('room').disabled = false;
+    $('srcSeg').querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+    $('srcBox').style.display = '';
+    $('roomField').style.display = '';
+    $('nickField').style.display = '';
+    $('sFps').textContent = '0'; $('sKbps').textContent = '0'; $('sViewers').textContent = '0';
+    $('share').classList.remove('on');
+    setStatus(reason === 'disconnected' ? '连接已断开' : '未开播', false);
+    if (reason !== 'disconnected') setTip('直播已结束');
+    if (D && D.overlay) {
+      D.overlay.sendState({ live: false, startedAt: startedAt });
+      D.overlay.toggle(false);
+    }
+    if (D) D.setTrayTip('StreamCast');
+  }
+
+  function showShare(code) {
+    $('shareCode').textContent = SITE_CODE;
+    $('shareRoom').textContent = $('room').value.trim() || '----';
+    $('share').classList.add('on');
+  }
+
+  function copyText(text, okMsg) {
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) { /* ignore */ }
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { setTip(okMsg, 'ok'); },
+        function () { fallback(); setTip(okMsg, 'ok'); });
+    } else {
+      fallback();
+      setTip(okMsg, 'ok');
+    }
+  }
+
+  // ---------------------------------------------------------------- 初始化 UI
   $('room').value = randRoom();
   $('server').value = server();
   $('quality').oninput = function () { $('qVal').textContent = this.value; };
@@ -292,45 +958,58 @@
     var b = e.target.closest('button[data-src]');
     if (!b || running) return;
     source = b.getAttribute('data-src');
-    [].forEach.call(this.querySelectorAll('button'), function (x) {
-      x.classList.toggle('on', x === b);
-    });
+    [].forEach.call(this.querySelectorAll('button'), function (x) { x.classList.toggle('on', x === b); });
     $('camField').style.display = source === 'camera' ? '' : 'none';
-    $('phText').textContent = source === 'camera' ? '点击「开始直播」调用摄像头' : '点击「开始直播」共享主屏幕';
+    $('screenField').style.display = source === 'screen' ? '' : 'none';
+    $('phText').textContent = source === 'camera' ? '点击「开始直播」调用摄像头' : '点击「开始直播」共享所选屏幕';
+    if (source === 'screen') listSources();
   });
 
-  async function listDevices() {
-    try {
-      var list = await navigator.mediaDevices.enumerateDevices();
-      var cams = list.filter(function (d) { return d.kind === 'videoinput'; });
-      $('device').innerHTML = '<option value="">默认摄像头</option>' + cams.map(function (c, i) {
-        return '<option value="' + c.deviceId + '">' + (c.label || ('摄像头 ' + (i + 1))) + '</option>';
-      }).join('');
-    } catch (e) { /* ignore */ }
-  }
-  listDevices();
+  $('screenSrc').onchange = function () {
+    if (D && D.selectSource) D.selectSource(this.value);
+    listSources();
+  };
+  $('reloadSrc').onclick = function () { listSources(); };
 
-  // ---------------- 登录 ----------------
+  $('codec').onchange = function () {
+    $('qualityField').style.display = this.value === 'jpeg' ? '' : 'none';
+  };
+  $('codec').onchange();
+
+  $('audioChk').onchange = async function () {
+    audioOn = this.checked;
+    if (!this.checked) return;
+    if (!D || !D.audio) { this.checked = false; audioOn = false; $('audioTip').textContent = '当前环境不支持系统声音采集'; return; }
+    var r = await D.audio.probe();
+    if (!r.ok) {
+      this.checked = false; audioOn = false;
+      $('audioTip').textContent = r.error + '。安装后重新勾选即可。';
+      $('audioTip').className = 'tip err';
+    } else {
+      $('audioTip').textContent = '将采集：' + r.device;
+      $('audioTip').className = 'tip ok';
+    }
+  };
+
+  $('overlayBtn').onclick = function () {
+    if (D && D.overlay) D.overlay.toggle();
+  };
+
+  // ---------------------------------------------------------------- 登录
   function paintAuth() {
     var t = token();
     $('authBtn').textContent = t ? '退出' : '登录';
     if (!t) { $('who').textContent = ''; return; }
     fetch(withCode(server() + '/api/auth/me'), { headers: { 'X-Auth-Token': t } })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) {
-        if (d && d.user) $('who').textContent = d.user.nickname || d.user.email;
-      }).catch(function () {});
+      .then(function (d) { if (d && d.user) $('who').textContent = d.user.nickname || d.user.email; })
+      .catch(function () {});
   }
   paintAuth();
 
   $('authBtn').onclick = function () {
-    if (token()) {
-      localStorage.removeItem(TOKEN_KEY);
-      paintAuth();
-      setTip('已退出登录');
-    } else {
-      $('mask').classList.add('on');
-    }
+    if (token()) { localStorage.removeItem(TOKEN_KEY); paintAuth(); setTip('已退出登录'); }
+    else $('mask').classList.add('on');
   };
 
   $('loginBtn').onclick = async function () {
@@ -356,224 +1035,45 @@
       $('loginBtn').disabled = false;
     }
   };
-  $('password').addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') $('loginBtn').click();
-  });
+  $('password').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('loginBtn').click(); });
 
-  // ---------------- 采集 ----------------
-  function constraints() {
-    var res = $('res').value.split('x');
-    var fps = parseInt($('fps').value, 10) || 15;
-    var video = {
-      width: { ideal: parseInt(res[0], 10) },
-      height: { ideal: parseInt(res[1], 10) },
-      frameRate: { ideal: fps, max: fps },
-    };
-    if (source === 'screen') {
-      video.cursor = 'motion';
-    } else if ($('device').value) {
-      video.deviceId = { exact: $('device').value };
-    }
-    return { audio: false, video: video };
-  }
-
-  async function openSource() {
-    var c = constraints();
-    stream = source === 'screen'
-      ? await navigator.mediaDevices.getDisplayMedia(c)
-      : await navigator.mediaDevices.getUserMedia(c);
-    var v = $('preview');
-    v.srcObject = stream;
-    await v.play().catch(function () {});
-    canvas.width = v.videoWidth || 1280;
-    canvas.height = v.videoHeight || 720;
-    $('stage').classList.add('live');
-    // 用户从系统浮条点「停止共享」时同步收尾
-    stream.getVideoTracks().forEach(function (t) {
-      t.onended = function () { if (running) { setTip('采集已停止，直播结束', 'err'); stop('ended'); } };
-    });
-    if (source === 'camera') listDevices();
-  }
-
-  function closeSource() {
-    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
-    stream = null;
-    $('preview').srcObject = null;
-    $('stage').classList.remove('live');
-  }
-
-  // ---------------- 推流 ----------------
-  function connect(room) {
-    return new Promise(function (resolve, reject) {
-      ws = new WebSocket(wsUrl());
-      ws.binaryType = 'arraybuffer';
-      var settled = false;
-
-      ws.onopen = function () {
-        ws.send(JSON.stringify({
-          type: 'join', room: room, role: 'sender',
-          name: $('nick').value.trim() || '桌面主播',
-          title: $('nick').value.trim() || '',
-          token: token(),
-        }));
-      };
-      ws.onmessage = function (ev) {
-        if (typeof ev.data !== 'string') return;
-        var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
-        if (m.type === 'joined') { settled = true; $('sViewers').textContent = m.receivers || 0; resolve(m); }
-        else if (m.type === 'error') {
-          if (!settled) { settled = true; reject(new Error(m.message || '加入房间失败')); }
-          else setTip(m.message, 'err');
-        } else if (m.type === 'stats') {
-          $('sViewers').textContent = m.receivers || 0;
-        }
-      };
-      ws.onclose = function () {
-        if (!settled) { settled = true; reject(new Error('无法连接服务器，请检查网络或服务器地址')); return; }
-        if (running) { setTip('与服务器断开，直播已停止', 'err'); stop('disconnected'); }
-      };
-      ws.onerror = function () { /* onclose 统一处理 */ };
-    });
-  }
-
-  function sendMeta() {
-    if (!ws || ws.readyState !== 1) return;
-    ws.send(JSON.stringify({
-      type: 'meta', width: canvas.width, height: canvas.height,
-      fps: parseInt($('fps').value, 10) || 15,
-      quality: parseInt($('quality').value, 10), codec: 'jpeg',
-    }));
-  }
-
-  function pump() {
-    if (!running || !ws || ws.readyState !== 1 || busy) return;
-    var v = $('preview');
-    if (!v.videoWidth) return;
-    if (canvas.width !== v.videoWidth || canvas.height !== v.videoHeight) {
-      canvas.width = v.videoWidth; canvas.height = v.videoHeight;
-      sendMeta();
-    }
-    busy = true;
-    ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob(function (blob) {
-      busy = false;
-      if (!blob || !running || !ws || ws.readyState !== 1) return;
-      blob.arrayBuffer().then(function (buf) {
-        if (!running || !ws || ws.readyState !== 1) return;
-        ws.send(buf);
-        frames++; bytes += buf.byteLength; fpsCount++;
-      }).catch(function () {});
-    }, 'image/jpeg', parseInt($('quality').value, 10) / 100);
-  }
-
-  async function start() {
-    if (running) return;
-    if (!token()) { $('mask').classList.add('on'); return; }
-    var room = $('room').value.trim();
-    if (!/^\d{4,12}$/.test(room)) { setTip('房间号请使用 4-12 位数字', 'err'); return; }
-
-    $('toggle').disabled = true;
-    setTip(source === 'screen' ? '正在请求屏幕共享…' : '正在打开摄像头…');
-    try {
-      await openSource();
-    } catch (e) {
-      $('toggle').disabled = false;
-      var m = e && e.name === 'NotAllowedError' ? '权限被拒绝，请允许后重试' : (e.message || '采集失败');
-      setTip(m, 'err');
-      return;
-    }
-
-    setTip('正在连接服务器…');
-    var joined;
-    try {
-      joined = await connect(room);
-    } catch (e) {
-      closeSource(); $('toggle').disabled = false; setTip(e.message, 'err'); return;
-    }
-
-    running = true; startedAt = Date.now(); frames = 0; bytes = 0; fpsCount = 0; fpsTick = Date.now();
-    $('toggle').disabled = false;
-    $('toggle').textContent = '结束直播';
-    $('toggle').classList.add('stop');
-    $('room').disabled = true;
-    setStatus('直播中 · 房间 ' + room, true);
-    showShare(joined && joined.code);
-    setTip('已开播 · 分享码 ' + SITE_CODE + ' / 房间号 ' + room, 'ok');
-    sendMeta();
-
-    timer = setInterval(pump, Math.max(40, Math.round(1000 / (parseInt($('fps').value, 10) || 15))));
-    statTimer = setInterval(function () {
-      if (!running) return;
-      var now = Date.now(), dt = (now - fpsTick) / 1000;
-      if (dt < 1) return;
-      $('sFps').textContent = Math.round(fpsCount / dt);
-      $('sKbps').textContent = Math.round(bytes * 8 / dt / 1000);
-      fpsCount = 0; bytes = 0; fpsTick = now;
-      var sec = Math.floor((now - startedAt) / 1000);
-      var mm = String(Math.floor(sec / 60)).padStart(2, '0'), ss = String(sec % 60).padStart(2, '0');
-      setStatus('直播中 ' + mm + ':' + ss + ' · 房间 ' + room, true);
-    }, 1000);
-  }
-
-  function stop(reason) {
-    if (!running && !ws && !stream) return;
-    running = false;
-    if (timer) { clearInterval(timer); timer = null; }
-    if (statTimer) { clearInterval(statTimer); statTimer = null; }
-    if (ws && ws.readyState === 1) { try { ws.close(); } catch (e) { /* ignore */ } }
-    ws = null;
-    closeSource();
-    $('toggle').textContent = '开始直播';
-    $('toggle').classList.remove('stop');
-    $('toggle').disabled = false;
-    $('room').disabled = false;
-    $('sFps').textContent = '0'; $('sKbps').textContent = '0'; $('sViewers').textContent = '0';
-    $('share').classList.remove('on');
-    shareCode = '';
-    setStatus(reason === 'disconnected' ? '连接已断开' : '未开播', false);
-    if (reason !== 'disconnected') setTip('直播已结束');
-  }
-
-  function showShare(code) {
-    shareCode = code || '';
-    $('shareCode').textContent = SITE_CODE;
-    $('shareRoom').textContent = $('room').value.trim() || '----';
-    $('share').classList.add('on');
-  }
-
-  function copyText(text, okMsg) {
-    function fallback() {
-      var ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.cssText = 'position:fixed;left:-9999px;top:0';
-      document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand('copy'); } catch (e) { /* ignore */ }
-      document.body.removeChild(ta);
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { setTip(okMsg, 'ok'); },
-        function () { fallback(); setTip(okMsg, 'ok'); });
-    } else {
-      fallback();
-      setTip(okMsg, 'ok');
-    }
-  }
-
-  $('copyCode').onclick = function () {
-    copyText(SITE_CODE, '分享码已复制：' + SITE_CODE);
-  };
+  $('copyCode').onclick = function () { copyText(SITE_CODE, '分享码已复制：' + SITE_CODE); };
   $('copyLink').onclick = function () {
-    var text = '我在直播｜网站 ' + SITE_HOST + ' 分享码 ' + SITE_CODE +
-      ' 房间号 ' + ($('room').value.trim() || '----');
+    var text = '我在直播｜网站 ' + SITE_HOST + ' 分享码 ' + SITE_CODE + ' 房间号 ' + ($('room').value.trim() || '----');
     copyText(text, '邀请文案已复制');
   };
 
   $('toggle').onclick = function () { running ? stop() : start(); };
 
+  // ---------------------------------------------------------------- 来自主进程的事件
+  if (D) {
+    listDevices();
+    listSources();
+
+    D.audio.onChunk(function (u8) {
+      if (!running || !audioOn || !ws || ws.readyState !== 1) return;
+      var out = new Uint8Array(u8.length + 1);
+      out[0] = 2; out.set(u8, 1);
+      ws.send(out);
+      audioBytes += out.length;
+    });
+    D.audio.onError(function (msg) {
+      audioReady = false;
+      setTip(msg + '，视频继续', 'err');
+      $('audioTip').textContent = msg;
+      $('audioTip').className = 'tip err';
+    });
+
+    D.onToggleKey(function () { running ? stop() : start(); });
+    D.onStopRequest(function () { if (running) stop(); });
+  } else {
+    listDevices();
+  }
+
   window.addEventListener('beforeunload', function () {
     if (ws && ws.readyState === 1) { try { ws.close(); } catch (e) {} }
     if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+    if (D && D.audio) D.audio.stop();
   });
 
   document.addEventListener('keydown', function (e) {

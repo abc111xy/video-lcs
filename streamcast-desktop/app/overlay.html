@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>StreamCast 悬浮窗</title>
+<style>
+  :root { --ok:#2ea043; --err:#f85149; --text:#e6edf6; --muted:#93a1b5; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body {
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased; user-select: none; color: var(--text);
+    cursor: default;
+  }
+
+  .card {
+    position: relative; width: 100%; height: 100%;
+    background: rgba(13,17,24,.93);
+    border: 1px solid rgba(255,255,255,.14);
+    border-radius: 12px; overflow: hidden;
+    box-shadow: 0 14px 34px rgba(0,0,0,.45);
+    display: flex; flex-direction: column;
+  }
+
+  /* ---------- 展开态 ---------- */
+  .thumb {
+    position: relative; flex: none; height: 180px; background: #05070c;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb .ph { font-size: 11.5px; color: var(--muted); }
+  .thumb .badge {
+    position: absolute; top: 8px; left: 8px; display: flex; align-items: center; gap: 5px;
+    background: rgba(8,11,16,.72); border: 1px solid rgba(255,255,255,.14);
+    border-radius: 99px; padding: 3px 8px; font-size: 10.5px;
+  }
+  .thumb .badge i { width: 6px; height: 6px; border-radius: 50%; background: var(--err); animation: pulse 1.6s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.25} }
+
+  .bar {
+    flex: 1; display: flex; align-items: center; gap: 8px; padding: 0 10px; min-height: 0;
+  }
+  .meta { min-width: 0; flex: 1; line-height: 1.35; }
+  .meta .l1 { font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta .l2 { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .btns { display: flex; gap: 6px; flex: none; }
+  .btns button {
+    border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: var(--text);
+    font: inherit; font-size: 11px; padding: 5px 9px; border-radius: 7px; cursor: pointer;
+    white-space: nowrap;
+  }
+  .btns button:hover { background: rgba(255,255,255,.13); }
+  .btns button.stop { border-color: rgba(248,81,73,.55); color: #ff8a84; }
+  .btns button.stop:hover { background: rgba(248,81,73,.16); }
+
+  /* ---------- 折叠态 ---------- */
+  .pill { display: none; align-items: center; gap: 7px; height: 100%; padding: 0 12px; }
+  .pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); flex: none; }
+  .pill i.err { background: var(--err); box-shadow: 0 0 8px var(--err); }
+  .pill span { font-size: 12px; font-variant-numeric: tabular-nums; letter-spacing: .4px; }
+
+  body.folded .card { border-radius: 19px; }
+  body.folded .thumb, body.folded .bar { display: none; }
+  body.folded .pill { display: flex; }
+</style>
+</head>
+<body>
+  <div class="card" id="card">
+    <div class="thumb" id="thumb">
+      <div class="ph" id="ph">预览准备中</div>
+      <img id="img" alt="" style="display:none" />
+      <div class="badge"><i></i>直播中</div>
+    </div>
+    <div class="bar">
+      <div class="meta">
+        <div class="l1" id="l1">直播中 00:00:00</div>
+        <div class="l2" id="l2">-- Mbps · -- fps · 0 人</div>
+      </div>
+      <div class="btns">
+        <button id="btnMain">主界面</button>
+        <button id="btnStop" class="stop">停止</button>
+      </div>
+    </div>
+    <div class="pill" id="pill"><i id="dot"></i><span id="pillText">00:00:00</span></div>
+  </div>
+
+<script>
+(function () {
+  var W_OPEN = 320, H_OPEN = 224, W_FOLD = 128, H_FOLD = 38;
+  var folded = false, hideTimer = null, state = { live: true, startedAt: Date.now() };
+  var img = document.getElementById('img'), ph = document.getElementById('ph');
+
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function dur() {
+    var s = Math.max(0, Math.floor((Date.now() - (state.startedAt || Date.now())) / 1000));
+    var h = Math.floor(s / 3600);
+    var mm = pad(Math.floor((s % 3600) / 60)), ss = pad(s % 60);
+    return h > 0 ? (h + ':' + mm + ':' + ss) : (mm + ':' + ss);
+  }
+
+  function render() {
+    var t = dur();
+    document.getElementById('l1').textContent = (state.live === false ? '已结束' : '直播中 ' + t);
+    document.getElementById('pillText').textContent = t;
+    document.getElementById('l2').textContent =
+      (state.mbps || '0.0') + ' Mbps · ' + (state.fps || 0) + ' fps · ' + (state.viewers || 0) + ' 人';
+    document.getElementById('dot').className = state.live === false ? 'err' : '';
+  }
+  setInterval(render, 1000);
+
+  function setFolded(v) {
+    if (folded === v) return;
+    folded = v;
+    document.body.classList.toggle('folded', v);
+    if (window.ov) window.ov.resize(v ? W_FOLD : W_OPEN, v ? H_FOLD : H_OPEN);
+    if (v) {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(function () { setFolded(true); }, 5000);
+    }
+  }
+
+  function scheduleFold() {
+    clearTimeout(hideTimer);
+    if (folded) return;
+    hideTimer = setTimeout(function () { setFolded(true); }, 5000);
+  }
+
+  document.addEventListener('mousemove', function () {
+    if (folded) setFolded(false);
+    scheduleFold();
+  });
+  document.getElementById('pill').addEventListener('mouseenter', function () { setFolded(false); });
+  document.addEventListener('mouseleave', scheduleFold);
+
+  document.getElementById('btnMain').onclick = function (e) { e.stopPropagation(); window.ov.action('main'); };
+  document.getElementById('btnStop').onclick = function (e) { e.stopPropagation(); window.ov.action('stop'); };
+
+  // 拖拽：按住空白处移动窗口
+  var dragging = false, lastX = 0, lastY = 0;
+  document.getElementById('card').addEventListener('mousedown', function (e) {
+    if (e.target.closest('button')) return;
+    dragging = true; lastX = e.screenX; lastY = e.screenY;
+  });
+  document.addEventListener('mousemove', function (e) {
+    if (!dragging) return;
+    var dx = e.screenX - lastX, dy = e.screenY - lastY;
+    if (dx || dy) {
+      lastX = e.screenX; lastY = e.screenY;
+      if (window.ov && window.ov.moveBy) window.ov.moveBy(dx, dy);
+    }
+  });
+  document.addEventListener('mouseup', function () { dragging = false; });
+
+  if (window.ov) {
+    window.ov.onState(function (s) {
+      state = Object.assign(state, s || {});
+      render();
+    });
+    window.ov.onThumb(function (d) {
+      if (!d) return;
+      img.src = d;
+      img.style.display = 'block';
+      ph.style.display = 'none';
+    });
+  }
+
+  scheduleFold();
+})();
+</script>
+</body>
+</html>

@@ -2,7 +2,7 @@
 
 把手机或电脑的画面实时传给任何人：**采集 → 中继 → 播放**。自带账号体系、用户中心、隐私房间与设备音频同步，并提供 H.265 传输与远程控制两项实验性能力。
 
-- **发送端**：Android App（摄像头 / 屏幕+内录音频）、Windows 原生客户端（C++，H.264 硬编 / 悬浮窗 / 系统声音）、Linux 桌面端（Electron）、网页（仅摄像头）、iOS 工程源码
+- **发送端**：Android App（摄像头 / 屏幕+内录音频）、Windows 原生客户端（C++，H.264 硬编 / 悬浮窗 / 系统声音）、Linux 桌面端（Electron，H.264 / 悬浮窗 / 系统声音）、网页（仅摄像头）、iOS 工程源码
 - **接收端**：Android App、任意浏览器
 - **中继服务**：Node.js + WebSocket，房间式转发，可单机部署
 - **网页接收端**：打开链接即可观看，支持 H.264 / H.265 解码、全屏与亮/暗主题
@@ -26,11 +26,11 @@
 | H.265（实验） | HEVC 硬编硬解，同画质省 30%~50% 带宽；设备不支持时自动回退 H.264 |
 | 远程控制（实验） | 主播授权后，观看端可点击/滑动其屏幕；浮窗确认、单控制者、30 分钟上限、随时收回 |
 | 桌面开播（Windows） | C++ 原生 Win32：MF 摄像头 / DXGI 整屏 → 定点双线性缩放 + BGRA→NV12 → MF H.264 硬编（不可用时回退 WIC JPEG）→ 发送队列 + WinHTTP WebSocket；单文件 390 KB 免安装 |
-| 桌面开播（Linux） | Electron：摄像头或整屏采集 → JPEG 帧 → 中继，AppImage 分发 |
+| 桌面开播（Linux） | Electron：摄像头 / 屏幕 → WebCodecs H.264（自动选 level）→ 中继；AppImage 分发 |
 | 网页开播 | 浏览器 `getUserMedia` 采集摄像头，无需安装；设备切换、镜像、画质帧率可调 |
 | 下载分发 | `/api/download/ticket` 签发 HMAC 票据；`/dl/:platform?t=` 校验后回源，过期/超次/跨平台一律拒绝 |
-| Windows 悬浮窗 | 开播后置顶显示迷你预览与实时码率/观众数，可拖动，5 秒无操作自动折叠 |
-| 系统声音 | Windows 端 WASAPI loopback + AAC；安卓端屏幕内录 |
+| 桌面悬浮窗 | Windows / Linux 开播后置顶显示迷你预览与实时码率/观众数，可拖动，5 秒无操作自动折叠，可一键停止 |
+| 系统声音 | Windows 端 WASAPI loopback + AAC；Linux 端 PulseAudio monitor + ffmpeg；安卓端屏幕内录 |
 | 平台访问码 | `https://spl.app.workbuddy.host/?sharecode=QCSF2IFMSA`；裸域名会被网关拦成「链接不完整」，WebSocket 与接口同理 |
 | 房间短码 | 主播开播即签发 6 位码；观众在首页/App 输入即可入房，避免平台折叠外链；按 IP 限流防枚举 |
 
@@ -218,6 +218,18 @@ npm install
 npm start        # 开发运行
 npm run dist     # 打包 zip(Windows) + AppImage(Linux)
 ```
+
+- 采集：`getDisplayMedia`（屏幕/窗口，可下拉选择）或 `getUserMedia`（摄像头）
+- 编码：WebCodecs `VideoEncoder`，按像素数自动选 AVC level（Main 3.1 / High 4.0 / 5.0），
+  `latencyMode: 'realtime'` 低延迟；不支持时回退 canvas JPEG，仍不支持则由用户手动切 JPEG
+- 传输：AVCC→Annex-B 转换，SPS/PPS 走 `0x04` 配置帧；新观众加入（`peer-joined`）时补发配置帧与关键帧
+- 声音：PulseAudio / PipeWire 默认输出的 monitor → `ffmpeg -f pulse` → AAC(ADTS) → `0x02`；
+  无 ffmpeg 或无声卡时提示并降级为无声，不影响视频
+- 性能：`requestVideoFrameCallback` 跟随采集帧率（不重复编码同一帧）、`VideoFrame` 直采跳过 canvas、
+  编码队列 >3 帧丢帧、发送积压 >320KB 丢非关键帧、码率 AIMD（>384KB 降档 / <64KB 升档）
+- 稳定性：断线自动重连（最多 5 次，重连后重发 meta + 配置帧 + 关键帧）
+- 悬浮窗：独立置顶透明窗口，迷你预览 + 时长/码率/观众数，可拖动、5 秒自动折叠、一键停止/回主界面
+- 其它：托盘菜单、F9 开始/停止、F10 悬浮窗、直播中关窗收入托盘
 
 ### 网页接收端 / 网页开播
 
