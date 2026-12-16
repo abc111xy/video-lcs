@@ -65,6 +65,7 @@ static const COLORREF C_DANGER  = RGB(0xEF, 0x44, 0x44);
 static HWND g_hwnd = nullptr;
 static HINSTANCE g_inst = nullptr;
 static HFONT g_fontUI = nullptr, g_fontTitle = nullptr, g_fontSmall = nullptr, g_fontMono = nullptr;
+static const wchar_t* g_uiFont = L"Microsoft YaHei UI";
 static HBRUSH g_brBg = nullptr, g_brPanel = nullptr;
 static int g_dpi = 96;
 
@@ -1411,10 +1412,49 @@ static void removeTray() {
 
 // ---------------------------------------------------------------- 入口
 
+// DPI 感知按系统版本逐级降级：Win10 1703+ 用 PerMonitorV2，Win8.1 用 shcore，
+// Win7/8 退回 SetProcessDPIAware。这些入口在旧系统上不存在，必须运行时解析，
+// 否则静态导入会在启动时直接报「无法定位程序输入点」。
+static void enableDpiAwareness() {
+    HMODULE u32 = ::GetModuleHandleW(L"user32.dll");
+    if (u32) {
+        using FnCtx = BOOL(WINAPI*)(HANDLE);
+        FnCtx setCtx = (FnCtx)::GetProcAddress(u32, "SetProcessDpiAwarenessContext");
+        if (setCtx) {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            if (setCtx((HANDLE)(LONG_PTR)-4)) return;
+        }
+    }
+    HMODULE shcore = ::LoadLibraryW(L"shcore.dll");
+    if (shcore) {
+        using FnAware = HRESULT(WINAPI*)(int);
+        FnAware setAware = (FnAware)::GetProcAddress(shcore, "SetProcessDpiAwareness");
+        if (setAware) {
+            if (SUCCEEDED(setAware(2 /* PROCESS_PER_MONITOR_DPI_AWARE */))) return;
+        }
+    }
+    ::SetProcessDPIAware();
+}
+
+static int CALLBACK fontEnumProc(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM lp) {
+    *(bool*)lp = true;
+    return 0;
+}
+static bool fontExists(const wchar_t* face) {
+    HDC dc = ::GetDC(nullptr);
+    LOGFONTW lf = {};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    wcsncpy(lf.lfFaceName, face, LF_FACESIZE - 1);
+    bool found = false;
+    ::EnumFontFamiliesExW(dc, &lf, fontEnumProc, (LPARAM)&found, 0);
+    ::ReleaseDC(nullptr, dc);
+    return found;
+}
+
 int APIENTRY wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     g_inst = inst;
 
-    ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    enableDpiAwareness();
 
     ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     ::InitCommonControls();
@@ -1424,15 +1464,19 @@ int APIENTRY wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     ::ReleaseDC(nullptr, screen);
     if (g_dpi <= 0) g_dpi = 96;
 
+    // Win8 起才有 Microsoft YaHei UI，Win7 用 Microsoft YaHei
+    g_uiFont = fontExists(L"Microsoft YaHei UI") ? L"Microsoft YaHei UI"
+             : fontExists(L"Microsoft YaHei") ? L"Microsoft YaHei" : L"Segoe UI";
+
     g_fontUI = ::CreateFontW(-S(15), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                             DEFAULT_PITCH, L"Microsoft YaHei UI");
+                             DEFAULT_PITCH, g_uiFont);
     g_fontTitle = ::CreateFontW(-S(28), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                DEFAULT_PITCH, L"Microsoft YaHei UI");
+                                DEFAULT_PITCH, g_uiFont);
     g_fontSmall = ::CreateFontW(-S(12), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                DEFAULT_PITCH, L"Microsoft YaHei UI");
+                                DEFAULT_PITCH, g_uiFont);
     g_brBg = ::CreateSolidBrush(C_BG);
     g_brPanel = ::CreateSolidBrush(C_PANEL);
 

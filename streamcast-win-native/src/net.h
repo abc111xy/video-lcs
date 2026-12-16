@@ -10,6 +10,9 @@
 #include <vector>
 #include <thread>
 #include <cstdint>
+#include <memory>
+
+class WsLegacy;
 
 class WsClient {
 public:
@@ -31,6 +34,7 @@ private:
     void* ws_ = nullptr;
     std::atomic<bool> closing_{false};
     std::atomic<bool> open_{false};
+    std::shared_ptr<WsLegacy> legacy_;   // Win7 回退通道
 };
 
 /**

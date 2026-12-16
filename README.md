@@ -201,8 +201,11 @@ sudo apt install g++-mingw-w64-x86-64
 - 采集：Media Foundation Source Reader（RGB32）+ DXGI Desktop Duplication（不可用时回退 GDI `BitBlt`）
 - 缩放+转换：一次遍历完成 contain 等比缩放与 BGRA→NV12，源尺寸与目标一致时走零缩放快路径
 - 编码：Media Foundation H.264（`MFTEnumEx` 优先硬件，其次系统软编），AVCC→Annex-B、SPS/PPS 随关键帧前置；
-  编码器不可用时自动回退 WIC JPEG，保证任何 Win10/11 都能开播
-- 传输：WinHTTP WebSocket（`wss://…/ws?sharecode=…`），独立发送线程 + 3 帧上限队列，
+  编码器不可用时自动回退 WIC JPEG，保证任何 Windows 7 SP1 及以上系统都能开播
+- 传输：WinHTTP WebSocket（`wss://…/ws?sharecode=…`，Win8+）；Win7 没有该接口，
+  自动回退到自带的 Winsock + Schannel 实现（同一套握手与帧格式）
+- 旧系统兼容：DPI 感知 / 字体 / WebSocket 入口全部运行时解析逐级降级，静态导入表不含 Win8+ 接口
+- 发送：独立发送线程 + 3 帧上限队列，
   积压字节数直接喂给自适应码率（AIMD）与拥塞跳帧（高水位丢帧 + `0x05` 重同步）
 - 声音：WASAPI loopback 抓系统声音 → AAC(ADTS) → `0x02` 音频帧，失败只提示不影响视频
 - 稳定性：断线自动重连（重新 join + meta + 关键帧），编码器中途失效自动降级 JPEG
