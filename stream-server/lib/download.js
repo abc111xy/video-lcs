@@ -21,8 +21,8 @@ const MAX_USES = 3;
 /** 平台清单：file 为 data/releases 下的实际文件名 */
 const PLATFORMS = {
   android: { file: 'StreamCast-2.4.1.apk', name: 'StreamCast-Android-2.4.1.apk', label: 'Android', version: '2.4.1' },
-  windows: { file: 'StreamCast-Windows-x64-2.1.0.zip', name: 'StreamCast-Windows-x64-2.1.0.zip', label: 'Windows', version: '2.1.0' },
-  linux: { file: 'StreamCast-Linux-x86_64-1.1.1.AppImage', name: 'StreamCast-Linux-x86_64-1.1.1.AppImage', label: 'Linux', version: '1.1.1' },
+  windows: { file: 'StreamCast-Windows-x64-2.1.2.zip', name: 'StreamCast-Windows-x64-2.1.2.zip', label: 'Windows', version: '2.1.2' },
+  linux: { file: 'StreamCast-Linux-x86_64-1.2.0.AppImage', name: 'StreamCast-Linux-x86_64-1.2.0.AppImage', label: 'Linux', version: '1.2.0' },
   'ios-src': { file: 'StreamCast-iOS-src-1.1.1.zip', name: 'StreamCast-iOS-source-1.1.1.zip', label: 'iOS 源码', version: '1.1.1' },
 };
 

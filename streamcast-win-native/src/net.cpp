@@ -57,6 +57,13 @@ HINTERNET openSession() {
                           WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     }
+    if (s) {
+        // 旧系统默认只开 TLS 1.0，显式放开 TLS 1.2/1.1/1.0；老系统不支持时该调用失败，忽略
+        DWORD protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1 |
+                       WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_1 |
+                       WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+        ::WinHttpSetOption(s, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof(protos));
+    }
     return s;
 }
 
@@ -69,22 +76,42 @@ bool WsClient::connect(std::wstring& err) {
     closing_ = false;
 
     // 没有 WinHTTP WebSocket（Win7）或强制走回退通道时，用 Winsock + Schannel
+    const bool hasWinHttp = wsApi().ok && !envFlag(L"STREAMCAST_WS_LEGACY");
     scLog("ws: winhttp_ws=%d legacy_flag=%d", wsApi().ok ? 1 : 0, envFlag(L"STREAMCAST_WS_LEGACY") ? 1 : 0);
-    if (!wsApi().ok || envFlag(L"STREAMCAST_WS_LEGACY")) {
-        auto lg = std::make_shared<WsLegacy>();
-        if (!lg->connect(err)) return false;
+
+    std::wstring winErr;
+    if (hasWinHttp) {
+        if (connectWinHttp(winErr)) return true;
+        // WinHTTP 这条路不通（代理拦截升级、升级请求被拒等）时，
+        // 自动改用直连的 Winsock + Schannel 通道再试一次
+        scLog("ws: winhttp failed: %s", toUtf8(winErr).c_str());
+        close();
+        closing_ = false;
+    }
+
+    auto lg = std::make_shared<WsLegacy>();
+    std::wstring legErr;
+    if (lg->connect(legErr)) {
         std::lock_guard<std::mutex> lock(mu_);
         legacy_ = lg;
         open_ = true;
         return true;
     }
+    scLog("ws: legacy failed: %s", toUtf8(legErr).c_str());
+    err = (hasWinHttp && !winErr.empty()) ? winErr : legErr;
+    if (err.empty()) err = L"连接服务器失败";
+    return false;
+}
 
+bool WsClient::connectWinHttp(std::wstring& err) {
     HINTERNET session = openSession();
     if (!session) {
         err = L"无法初始化网络组件";
         return false;
     }
-    ::WinHttpSetTimeouts(session, 10000, 10000, 20000, 20000);
+    // 接收超时必须关掉（0 = 不限时）：服务端 30 秒才发一次心跳，
+    // 之前设 20 秒会导致直播 20 秒后必然读超时断线重连
+    ::WinHttpSetTimeouts(session, 10000, 15000, 20000, 0);
 
     HINTERNET conn = ::WinHttpConnect(session, SITE_HOST, INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (!conn) {
@@ -103,12 +130,23 @@ bool WsClient::connect(std::wstring& err) {
         return false;
     }
 
-    DWORD upgrade = 1;
-    ::WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, &upgrade, sizeof(upgrade));
+    // 官方要求这个选项不带参数（lpBuffer=NULL, dwBufferLength=0）；
+    // 传入非空缓冲区在真实 Windows 上会失败，请求将不会带 Upgrade 头
+    if (!::WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0)) {
+        DWORD e = ::GetLastError();
+        scLog("ws: set upgrade option failed err=%lu", (unsigned long)e);
+        ::WinHttpCloseHandle(req);
+        ::WinHttpCloseHandle(conn);
+        ::WinHttpCloseHandle(session);
+        err = L"实时通道初始化失败";
+        return false;
+    }
 
     BOOL ok = ::WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                    WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
     if (!ok) {
+        DWORD e = ::GetLastError();
+        scLog("ws: send request failed err=%lu", (unsigned long)e);
         ::WinHttpCloseHandle(req);
         ::WinHttpCloseHandle(conn);
         ::WinHttpCloseHandle(session);
@@ -117,6 +155,8 @@ bool WsClient::connect(std::wstring& err) {
     }
     ok = ::WinHttpReceiveResponse(req, nullptr);
     if (!ok) {
+        DWORD e = ::GetLastError();
+        scLog("ws: receive response failed err=%lu", (unsigned long)e);
         ::WinHttpCloseHandle(req);
         ::WinHttpCloseHandle(conn);
         ::WinHttpCloseHandle(session);
@@ -124,14 +164,35 @@ bool WsClient::connect(std::wstring& err) {
         return false;
     }
 
+    DWORD status = 0, slen = sizeof(status);
+    ::WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                          WINHTTP_HEADER_NAME_BY_INDEX, &status, &slen, WINHTTP_NO_HEADER_INDEX);
+    scLog("ws: upgrade http status=%lu", (unsigned long)status);
+    if (status != 101) {
+        wchar_t msg[96];
+        swprintf_s(msg, L"服务器拒绝实时通道（HTTP %lu）", (unsigned long)status);
+        err = msg;
+        ::WinHttpCloseHandle(req);
+        ::WinHttpCloseHandle(conn);
+        ::WinHttpCloseHandle(session);
+        return false;
+    }
+
     HINTERNET ws = wsApi().upgrade(req, 0);
-    ::WinHttpCloseHandle(req);
     if (!ws) {
+        DWORD e = ::GetLastError();
+        scLog("ws: upgrade failed err=%lu", (unsigned long)e);
+        ::WinHttpCloseHandle(req);
         ::WinHttpCloseHandle(conn);
         ::WinHttpCloseHandle(session);
         err = L"建立实时通道失败";
         return false;
     }
+    ::WinHttpCloseHandle(req);
+
+    // 让 WinHTTP 自己发心跳（最小 15000 ms），及时发现半开连接
+    DWORD keepAlive = 20000;
+    ::WinHttpSetOption(ws, WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL, &keepAlive, sizeof(keepAlive));
 
     std::lock_guard<std::mutex> lock(mu_);
     session_ = session;
@@ -201,7 +262,10 @@ void WsClient::loop() {
         DWORD read = 0;
         WINHTTP_WEB_SOCKET_BUFFER_TYPE type;
         DWORD r = wsApi().recv(ws, buf.data(), (DWORD)buf.size(), &read, &type);
-        if (r != ERROR_SUCCESS) break;
+        if (r != ERROR_SUCCESS) {
+            scLog("ws: recv ended err=%lu closing=%d", (unsigned long)r, closing_ ? 1 : 0);
+            break;
+        }
 
         if (type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE ||
             type == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE) {

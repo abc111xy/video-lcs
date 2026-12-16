@@ -35,6 +35,7 @@ private:
     void* ctx_ = nullptr;              // CtxtHandle*
     bool credOk_ = false;
     bool ctxOk_ = false;
+    bool accErr_ = false;              // 连 TLS 凭据都创建不了：系统不支持任何可用协议
     bool useTls_ = true;
     unsigned long long cbHeader_ = 0, cbTrailer_ = 0, cbMaxMsg_ = 0;
 

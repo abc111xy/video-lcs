@@ -440,6 +440,7 @@ static void wsThreadProc(Session* s) {
 
         if (!s->running) break;
         ++fails;
+        scLog("ws: connect failed #%d: %s", fails, toUtf8(err).c_str());
         if (fails > 5) {
             postError(err.empty() ? L"连接服务器失败" : err);
             s->running = false;
@@ -1270,9 +1271,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
         case WM_APP_ERROR: {
             auto* msg = (std::wstring*)l;
-            setStatus(*msg, C_DANGER);
+            std::wstring text = *msg;
             delete msg;
+            // 先停掉再把错误写进状态栏：反过来会被 stopLive 的「已停止」盖掉，
+            // 用户只能看到一行红字闪过去，根本不知道失败原因
             stopLive();
+            setStatus(text, C_DANGER);
             return 0;
         }
 

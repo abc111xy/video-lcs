@@ -112,7 +112,24 @@ bool WsLegacy::connect(std::wstring& err) {
     for (addrinfo* a = res; a; a = a->ai_next) {
         s = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (s == INVALID_SOCKET) continue;
-        if (::connect(s, a->ai_addr, (int)a->ai_addrlen) == 0) break;
+        // 非阻塞 connect + 10 秒超时，避免目标不可达时界面卡死
+        u_long nb = 1;
+        ::ioctlsocket(s, FIONBIO, &nb);
+        int cr = ::connect(s, a->ai_addr, (int)a->ai_addrlen);
+        bool connected = (cr == 0);
+        if (!connected && ::WSAGetLastError() == WSAEWOULDBLOCK) {
+            fd_set wf, ef;
+            FD_ZERO(&wf); FD_SET(s, &wf);
+            FD_ZERO(&ef); FD_SET(s, &ef);
+            timeval tv = { 10, 0 };
+            int sel = ::select(0, nullptr, &wf, &ef, &tv);
+            if (sel > 0 && !FD_ISSET(s, &ef)) {
+                int soerr = 0, sl = sizeof(soerr);
+                ::getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&soerr, &sl);
+                connected = (soerr == 0);
+            }
+        }
+        if (connected) { nb = 0; ::ioctlsocket(s, FIONBIO, &nb); break; }
         ::closesocket(s);
         s = INVALID_SOCKET;
     }
@@ -129,8 +146,9 @@ bool WsLegacy::connect(std::wstring& err) {
     if (tls) {
         if (!tlsHandshake(host)) {
             close();
-            scLog("ws7: tls handshake failed");
-            err = L"安全连接失败（TLS 握手未完成）";
+            scLog("ws7: tls handshake failed accErr=%d", accErr_ ? 1 : 0);
+            err = accErr_ ? L"系统缺少 TLS 加密支持，请安装 Windows 更新补丁"
+                          : L"安全连接失败（TLS 握手未完成）";
             return false;
         }
     }
@@ -147,19 +165,36 @@ bool WsLegacy::connect(std::wstring& err) {
 // ---------------------------------------------------------------- TLS
 
 bool WsLegacy::tlsHandshake(const char* host) {
-    SCHANNEL_CRED cred = {};
-    cred.dwVersion = SCHANNEL_CRED_VERSION;
-    cred.dwFlags = SCH_CRED_NO_DEFAULT_CREDS;
-    cred.grbitEnabledProtocols = 0;  // 跟随系统默认（Win7 打补丁后可用 TLS1.2）
+    // 旧系统（Win7）默认只开 SSL3/TLS1.0，而服务端可能只收 TLS1.2；
+    // 依次尝试 TLS1.2 → TLS1.0/1.1/1.2 → 系统默认，谁可用就用谁。
+    const DWORD kTls12 = 0x00000800;
+    const DWORD kTls11 = 0x00000200;
+    const DWORD kTls10 = 0x00000080;
+    const DWORD trials[] = { kTls12, kTls12 | kTls11 | kTls10, 0 };
 
-    CredHandle* ch = new CredHandle();
-    TimeStamp ts = {};
-    SECURITY_STATUS st = ::AcquireCredentialsHandleW(
-        nullptr, (LPWSTR)UNISP_NAME_W, SECPKG_CRED_OUTBOUND, nullptr, &cred,
-        nullptr, nullptr, ch, &ts);
-    if (st != SEC_E_OK) {
-        scLog("ws7: AcquireCredentials failed %08lx", (unsigned long)st);
-        delete ch;
+    CredHandle* ch = nullptr;
+    for (DWORD protos : trials) {
+        SCHANNEL_CRED cred = {};
+        cred.dwVersion = SCHANNEL_CRED_VERSION;
+        // 老系统根证书库常年不更新，这里不做证书链校验（只用于推流通道）
+        cred.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION;
+        cred.grbitEnabledProtocols = protos;
+
+        CredHandle* cand = new CredHandle();
+        TimeStamp ts = {};
+        SECURITY_STATUS st = ::AcquireCredentialsHandleW(
+            nullptr, (LPWSTR)UNISP_NAME_W, SECPKG_CRED_OUTBOUND, nullptr, &cred,
+            nullptr, nullptr, cand, &ts);
+        if (st == SEC_E_OK) {
+            scLog("ws7: tls protocols=%08lx", (unsigned long)protos);
+            ch = cand;
+            break;
+        }
+        scLog("ws7: AcquireCredentials proto=%08lx failed %08lx", (unsigned long)protos, (unsigned long)st);
+        delete cand;
+    }
+    if (!ch) {
+        accErr_ = true;
         return false;
     }
     cred_ = ch;
@@ -170,9 +205,11 @@ bool WsLegacy::tlsHandshake(const char* host) {
 
     std::wstring target = fromUtf8(host);
     DWORD flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
-                  ISC_REQ_EXTENDED_ERROR | ISC_REQ_STREAM;
+                  ISC_REQ_EXTENDED_ERROR | ISC_REQ_STREAM |
+                  ISC_REQ_MANUAL_CRED_VALIDATION;
     std::vector<uint8_t> out(16384);
 
+    SECURITY_STATUS st = SEC_E_OK;
     for (int guard = 0; guard < 16; ++guard) {
         SecBuffer inBuf[2] = {};
         if (!inbuf_.empty()) {

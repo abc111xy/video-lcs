@@ -28,6 +28,8 @@ public:
     std::function<void()> onClose;
 
 private:
+    bool connectWinHttp(std::wstring& err);
+
     std::mutex mu_;
     void* session_ = nullptr;
     void* conn_ = nullptr;
